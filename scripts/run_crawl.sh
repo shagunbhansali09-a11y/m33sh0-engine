@@ -261,7 +261,7 @@ log "Meesho login looks OK."
 # (no CSV after the expected time: the crawler froze on a product), or the deadline.
 crawl_round() {
   local list_count="$1" round="$2" now state last_state="" last_change stall_at win comp fg_pkg
-  local relaunches=0 strikes=0 login_strikes=0
+  local relaunches=0 strikes=0 login_strikes=0 last_progress progress_line="" line
   adbs logcat -c >/dev/null 2>&1 || true
   adbs shell "mkdir -p /sdcard/Download && touch $DEVICE_MARKER" >/dev/null
   sleep 1
@@ -269,7 +269,7 @@ crawl_round() {
   set_accessibility "$CRAWLER_SERVICE" 1
   sleep 3
   trigger_crawl
-  ROUND_START=$(date +%s); last_change=$ROUND_START
+  ROUND_START=$(date +%s); last_change=$ROUND_START; last_progress=$ROUND_START
   stall_at=0
   if [ "${CRAWL_STALL_PER_PID:-0}" -gt 0 ] && [ "$list_count" -gt 0 ]; then
     stall_at=$(( ROUND_START + list_count * CRAWL_STALL_PER_PID + ${CRAWL_STALL_GRACE:-180} ))
@@ -291,6 +291,14 @@ crawl_round() {
       ROUND_STATUS="done"; log "Round $round finished in $(( now - ROUND_START ))s."; return 0
     fi
     if [ "$now" -ge "$deadline" ]; then ROUND_STATUS="timeout"; return 0; fi
+    # Progress signal: Android logs every Meesho page the crawler opens (one or more per PID).
+    if [ -n "${CRAWL_PROGRESS_REGEX:-}" ] && [ -z "$state" ]; then
+      line="$(adbs logcat -d -v time -s ActivityTaskManager:I 2>/dev/null | grep -E -- "$CRAWL_PROGRESS_REGEX" | tail -1 || true)"
+      if [ -n "$line" ] && [ "$line" != "$progress_line" ]; then progress_line="$line"; last_progress=$now; fi
+      if [ -n "$progress_line" ] && [ $(( now - last_progress )) -ge "${CRAWL_STALL_IDLE_SEC:-90}" ]; then
+        ROUND_STATUS="stall"; warn "Round $round: no new Meesho page for $(( now - last_progress ))s; the crawler looks frozen."; return 0
+      fi
+    fi
     if [ "$stall_at" -gt 0 ] && [ -z "$state" ] && [ "$now" -ge "$stall_at" ]; then
       ROUND_STATUS="stall"; warn "Round $round: no result after $(( now - ROUND_START ))s; the crawler looks frozen."; return 0
     fi
