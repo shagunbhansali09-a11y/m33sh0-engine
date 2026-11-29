@@ -39,7 +39,9 @@ log()  { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*"; }
 warn() { printf '[%s] WARNING: %s\n' "$(date +%H:%M:%S)" "$*" >&2; }
 die()  { printf '[%s] ERROR: %s\n' "$(date +%H:%M:%S)" "$*" >&2; exit 1; }
 
-adbs() { adb -s "$ANDROID_SERIAL" "$@"; }
+# Every adb call has a time limit, so a frozen emulator can't hang the run forever.
+# Long operations (installs, big pulls) call it with ADB_TIMEOUT set higher.
+adbs() { timeout "${ADB_TIMEOUT:-90}" adb -s "$ANDROID_SERIAL" "$@"; }
 # adb shell output without carriage returns. Output is read in full before printing, so a
 # reader that stops early (grep -q / -m1) can't cause "Broken pipe" errors or a false result.
 ashell() {
@@ -214,10 +216,10 @@ install_apk_set() {
   [ "${#apks[@]}" -gt 0 ] || die "No APK files to install for $pkg."
   if [ "${#apks[@]}" -eq 1 ]; then
     log "Installing $pkg (single APK)..."
-    adbs install -r -g "${apks[0]}" || die "adb install failed for $pkg."
+    ADB_TIMEOUT=900 adbs install -r -g "${apks[0]}" || die "adb install failed for $pkg."
   else
     log "Installing $pkg (${#apks[@]} split APKs)..."
-    adbs install-multiple -r -g "${apks[@]}" || die "adb install-multiple failed for $pkg."
+    ADB_TIMEOUT=900 adbs install-multiple -r -g "${apks[@]}" || die "adb install-multiple failed for $pkg."
   fi
   pkg_installed "$pkg" || die "$pkg still not installed after adb install."
 }

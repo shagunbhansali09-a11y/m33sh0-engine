@@ -183,8 +183,10 @@ logged_out_by_ui() {
   ashell cat /sdcard/window_dump.xml | grep -qE -- "$LOGOUT_UI_REGEX"
 }
 
+# Exit code 4 = logged out (retrying won't help; a new login is needed).
 logout_fail() {
-  die "Meesho looks logged out ($1). Run ./scripts/login_meesho.sh to log in again, then re-run this script."
+  printf '[%s] ERROR: %s\n' "$(date +%H:%M:%S)" "Meesho looks logged out ($1). Run ./scripts/login_meesho.sh to log in again, then re-run this script." >&2
+  exit 4
 }
 
 relaunch_meesho() {

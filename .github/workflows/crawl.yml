@@ -175,7 +175,15 @@ jobs:
           args=(--mode "$CRAWL_MODE")
           if [ "${{ inputs.upload }}" = "false" ]; then args+=(--no-upload); fi
           start=$(date +%s)
-          ./scripts/run_crawl.sh "${args[@]}"
+          rc=0; ./scripts/run_crawl.sh "${args[@]}" || rc=$?
+          if [ "$rc" = 4 ]; then
+            echo "::error::Meesho is logged out. Log in again from a Codespace in the private repo (./scripts/login_meesho.sh)."; exit 4
+          elif [ "$rc" != 0 ]; then
+            echo "::warning::Machine $SHARD failed (exit $rc); restarting the emulator and trying once more."
+            timeout 150 ./scripts/stop_emulator.sh || true
+            pkill -9 -f qemu-system || true; sleep 3; adb kill-server || true
+            ./scripts/run_crawl.sh "${args[@]}"
+          fi
           n="${{ steps.pids.outputs.count }}"; secs=$(( $(date +%s) - start ))
           echo "Machine $SHARD: $n PIDs in ${secs}s (incl. boot) = $(awk "BEGIN{printf \"%.1f\", $secs/$n}") s/PID"
 
