@@ -1,0 +1,12 @@
+apks/
+pids/
+output/
+debug/
+logs/
+.state/
+parallel/
+*.json
+!.github/**/*.json
+*.apk
+*.apkm
+__pycache__/

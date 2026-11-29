@@ -1,0 +1,191 @@
+name: Crawl
+
+# Public engine, private data: PIDs and the saved emulator login are fetched from the
+# private repo with PRIVATE_REPO_TOKEN at run time. Nothing is uploaded as an artifact
+# (artifacts of a public repo are public); results go straight to the Sheet webhook.
+
+run-name: ${{ (github.event_name == 'schedule' || inputs.source == 'daily') && 'Daily crawl' || 'Crawl (manual)' }}
+
+on:
+  schedule:
+    # Backups only: the main start comes from an outside timer at 07:47 IST (source=daily).
+    # GitHub cron is UTC. A backup crawls only if no daily crawl has succeeded today (IST).
+    - cron: "43 4 * * *"    # 10:13 IST
+    - cron: "29 6 * * *"    # 11:59 IST
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: PID list to crawl
+        type: choice
+        options: [full, test]
+        default: full
+      shards:
+        description: Machines crawling in parallel
+        default: "4"
+      limit:
+        description: Only the first N PIDs (0 = all). For tests.
+        default: "0"
+      upload:
+        description: Upload to Google Sheets
+        type: boolean
+        default: true
+      source:
+        description: Leave as manual. The daily outside timer sends "daily".
+        type: choice
+        options: [manual, daily]
+        default: manual
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: crawl
+  cancel-in-progress: false
+
+env:
+  PRIVATE_REPO: shagunbhansali09-a11y/meesho-crawler
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.guard.outputs.run }}
+      shards: ${{ steps.shards.outputs.list }}
+    steps:
+      - name: Skip if today's daily crawl already succeeded
+        id: guard
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.event_name }}" != "schedule" ] && [ "${{ inputs.source }}" != "daily" ]; then
+            echo "Manual run: crawling."; echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          start="$(date -u -d "@$(TZ=Asia/Kolkata date -d "$(TZ=Asia/Kolkata date +%F) 00:00" +%s)" +%Y-%m-%dT%H:%M:%SZ)"
+          done_today="$(gh api "repos/${{ github.repository }}/actions/workflows/crawl.yml/runs?status=success&created=>=${start}&per_page=30" \
+            --jq '[.workflow_runs[] | select(.id != ${{ github.run_id }} and .display_title == "Daily crawl")] | length')"
+          if [ "${done_today:-0}" -gt 0 ]; then
+            echo "Today's crawl already succeeded; skipping."; echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Shard list
+        id: shards
+        run: |
+          n="${{ inputs.shards || '4' }}"
+          [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -ge 1 ] && [ "$n" -le 20 ] || { echo "shards must be 1-20"; exit 1; }
+          echo "list=[$(seq -s, 1 "$n")]" >> "$GITHUB_OUTPUT"
+          echo "total=$n" >> "$GITHUB_OUTPUT"
+
+  crawl:
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJson(needs.plan.outputs.shards) }}
+    env:
+      ANDROID_HOME: /opt/android-sdk
+      ANDROID_SDK_ROOT: /opt/android-sdk
+      ANDROID_USER_HOME: /home/vscode/.android
+      ANDROID_AVD_HOME: /home/vscode/.android/avd
+      ANDROID_SERIAL: emulator-5554
+      IN_PROXY_URL: ${{ secrets.IN_PROXY_URL }}
+      AVD_STATE_KEY: ${{ secrets.AVD_STATE_KEY }}
+      GSHEETS_WEBHOOK_URL: ${{ secrets.GSHEETS_WEBHOOK_URL }}
+      CRAWL_MODE: ${{ inputs.mode || 'full' }}
+      SHARD: ${{ matrix.shard }}
+      SHARDS: ${{ inputs.shards || '4' }}
+      LIMIT: ${{ inputs.limit || '0' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check secrets
+        env:
+          T: ${{ secrets.PRIVATE_REPO_TOKEN }}
+        run: |
+          [ -n "$T" ] || { echo "::error::PRIVATE_REPO_TOKEN secret is missing"; exit 1; }
+          [ -n "$GSHEETS_WEBHOOK_URL" ] || echo "::warning::GSHEETS_WEBHOOK_URL secret is missing (no upload)"
+
+      - name: Fetch this machine's PIDs (private)
+        id: pids
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+        run: |
+          mkdir -p pids .state
+          for f in full test; do
+            gh api "repos/$PRIVATE_REPO/contents/pids/$f.txt" -H "Accept: application/vnd.github.raw" \
+              > ".state/all_$f.txt" 2>/dev/null || : > ".state/all_$f.txt"
+          done
+          for f in full test; do
+            grep -vE '^\s*(#|$)' ".state/all_$f.txt" | tr -d '\r' \
+              | { if [ "$LIMIT" -gt 0 ]; then head -n "$LIMIT"; else cat; fi; } \
+              | awk -v n="$SHARDS" -v i="$SHARD" '(NR-1) % n == (i-1)' > "pids/$f.txt" || true
+          done
+          count="$(grep -c . "pids/$CRAWL_MODE.txt" || true)"
+          echo "Machine $SHARD/$SHARDS: ${count:-0} PIDs ($CRAWL_MODE)"
+          echo "count=${count:-0}" >> "$GITHUB_OUTPUT"
+
+      - name: Enable KVM
+        if: steps.pids.outputs.count != '0'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules > /dev/null
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+
+      - name: Prepare folders
+        if: steps.pids.outputs.count != '0'
+        run: |
+          sudo mkdir -p /opt/android-sdk /home/vscode/.android/avd
+          sudo chown -R "$USER" /opt/android-sdk /home/vscode
+          printf '%s\n' /opt/android-sdk/platform-tools /opt/android-sdk/emulator /opt/android-sdk/build-tools/35.0.0 >> "$GITHUB_PATH"
+          echo "CPU cores: $(nproc)"
+
+      - name: Cache Android SDK
+        if: steps.pids.outputs.count != '0'
+        id: sdk-cache
+        uses: actions/cache@v4
+        with:
+          path: /opt/android-sdk
+          key: android-sdk-35-google_apis-x86_64-v1
+
+      - name: Install Android SDK packages
+        if: steps.pids.outputs.count != '0' && steps.sdk-cache.outputs.cache-hit != 'true'
+        run: |
+          SDKM=/usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager
+          yes | "$SDKM" --sdk_root=/opt/android-sdk --licenses > /dev/null
+          "$SDKM" --sdk_root=/opt/android-sdk --install "platform-tools" "emulator" "build-tools;35.0.0" \
+            "platforms;android-35" "system-images;android-35;google_apis;x86_64" > /dev/null
+
+      - name: Python dependencies
+        if: steps.pids.outputs.count != '0'
+        run: pip install --quiet -r requirements.txt
+
+      - name: Restore saved login (private)
+        if: steps.pids.outputs.count != '0'
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          GH_REPO: ${{ env.PRIVATE_REPO }}
+        run: ./scripts/restore_login_state.sh
+
+      - name: Crawl and upload
+        if: steps.pids.outputs.count != '0'
+        run: |
+          args=(--mode "$CRAWL_MODE")
+          if [ "${{ inputs.upload }}" = "false" ]; then args+=(--no-upload); fi
+          start=$(date +%s)
+          ./scripts/run_crawl.sh "${args[@]}"
+          n="${{ steps.pids.outputs.count }}"; secs=$(( $(date +%s) - start ))
+          echo "Machine $SHARD: $n PIDs in ${secs}s (incl. boot) = $(awk "BEGIN{printf \"%.1f\", $secs/$n}") s/PID"
+
+      - name: Stop emulator cleanly
+        if: always() && steps.pids.outputs.count != '0'
+        run: ./scripts/stop_emulator.sh || true
+
+      - name: Save refreshed login (private, machine 1 only)
+        if: success() && matrix.shard == 1 && steps.pids.outputs.count != '0'
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          GH_REPO: ${{ env.PRIVATE_REPO }}
+        run: ./scripts/save_login_state.sh
