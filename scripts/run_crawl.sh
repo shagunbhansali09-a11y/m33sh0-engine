@@ -374,7 +374,8 @@ collect_batch() {
 
 # Write the PIDs not crawled yet (for the rescue machine) and report progress.
 write_missing() {
-  python3 "$REPO_ROOT/scripts/crawl_merge.py" remaining-pids "$RUN_LIST_ALL" "$MISSING_FILE" "$DONE_FILE" >/dev/null
+  local src="$RUN_LIST_ALL"; [ -n "$CUT_APPLIED" ] && src="$ALLOWED_FILE"
+  python3 "$REPO_ROOT/scripts/crawl_merge.py" remaining-pids "$src" "$MISSING_FILE" "$DONE_FILE" >/dev/null
   if [ -n "${CRAWL_PROGRESS_HOOK:-}" ]; then "$CRAWL_PROGRESS_HOOK" "$MISSING_FILE" || true; fi
 }
 
@@ -385,6 +386,31 @@ restart_emulator() {
   sleep 3
   "$REPO_ROOT/scripts/start_emulator.sh"
   setup_crawler
+}
+
+# [MIDRUN v1] A standby machine may take the END of this list while it runs. Before each
+# batch we look for a cut marker (cut-<CUT_ID>.txt, first line = first PID taken over). From
+# then on this machine stops before that PID; the standby crawls the rest.
+CUT_ID="${CUT_ID:-}"
+ALLOWED_FILE="$STATE_DIR/allowed.txt"
+CUT_APPLIED=""
+check_cut() {
+  [ -n "$CUT_ID" ] && [ -z "$CUT_APPLIED" ] || return 0
+  local dl cut cut_pid
+  dl="$(mktemp -d)"
+  gh release download runs -p "cut-$CUT_ID.txt" -D "$dl" > /dev/null 2>&1 || true
+  cut="$dl/cut-$CUT_ID.txt"
+  if [ -s "$cut" ]; then
+    cut_pid="$(awk 'NR==1{print $1}' "$cut")"
+    if python3 "$REPO_ROOT/scripts/split_work.py" before "$RUN_LIST_ALL" "$cut_pid" "$ALLOWED_FILE" 2>/dev/null; then
+      CUT_APPLIED=1
+      log "A standby machine took the end of this list; this machine stops before it."
+      plog "Standby took PIDs from $cut_pid on; this machine stops before them."
+    else
+      warn "Cut marker does not match this list; ignored."
+    fi
+  fi
+  rm -rf "$dl"
 }
 
 RUN_LIST_ALL="$STATE_DIR/run_list_all.txt"
@@ -400,9 +426,11 @@ idx=0; consecutive_stalls=0; status="done"
 declare -A TRIES=()
 while [ "${#QUEUE[@]}" -gt 0 ]; do
   if [ "$(date +%s)" -ge "$deadline" ]; then status="timeout"; warn "Time limit reached; ${#QUEUE[@]} batch(es) left for the rescue step."; break; fi
+  check_cut
   file="${QUEUE[0]}"; QUEUE=("${QUEUE[@]:1}")
   # Drop PIDs already crawled (a retried batch may have partial results).
   python3 "$REPO_ROOT/scripts/crawl_merge.py" remaining-pids "$file" "$file.todo" "$DONE_FILE" >/dev/null
+  if [ -n "$CUT_APPLIED" ]; then python3 "$REPO_ROOT/scripts/split_work.py" keep "$file.todo" "$ALLOWED_FILE" "$file.todo2" && mv "$file.todo2" "$file.todo"; fi
   n="$(grep -c . "$file.todo" || true)"
   [ "${n:-0}" -gt 0 ] || continue
   idx=$(( idx + 1 ))

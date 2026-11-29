@@ -42,6 +42,6 @@ for attempt in 1 2 3 4; do
 done
 # Make sure the latest "still to crawl" list reaches the private repo.
 [ -f output/missing.txt ] && [ -n "${CRAWL_PROGRESS_HOOK:-}" ] && "$CRAWL_PROGRESS_HOOK" output/missing.txt
-left="$(grep -c . output/missing.txt 2>/dev/null || echo "$count")"
+left="$(grep -c . output/missing.txt 2>/dev/null || true)"; left="${left:-0}"
 echo "Finished in $(( $(date +%s) - start ))s; ${left} PID(s) left for the rescue step."
 exit 0

@@ -18,24 +18,41 @@ done
 share() { awk -v n="$shards" -v i="$1" '(NR-1) % n == (i-1)' ".state/list_$2.txt"; }
 
 shards_leftovers() {  # everything the crawl machines left -> .state/rescue.txt
-  local dl="$1" i latest concl jobs_json
+  # [MIDRUN v1] A machine can have three kinds of files: its own latest list (what it kept),
+  # a claim takeover (h<i>: a standby took the whole leftover), and a mid-run cut (c<i>: a
+  # standby took the end of the list). Each PID is counted once; the awk at the end dedupes.
+  local dl="$1" i latest own hand cutp concl jobs_json cutpid
   jobs_json="$(GH_TOKEN="${PUBLIC_TOKEN:-}" GH_REPO="${GITHUB_REPOSITORY:-}" gh api \
     "repos/${GITHUB_REPOSITORY:-x}/actions/runs/${GITHUB_RUN_ID:-0}/attempts/${GITHUB_RUN_ATTEMPT:-1}/jobs?per_page=50" 2>/dev/null || echo '{}')"
   : > .state/rescue.txt
   for i in $(seq 1 "$shards"); do
-    latest="$(ls "$dl"/missing-"$key"-h"$i"-*.txt 2>/dev/null | sort | tail -1 || true)"   # taken over by a standby
-    [ -n "$latest" ] || latest="$(ls "$dl"/missing-"$key"-"$i"-*.txt 2>/dev/null | sort | tail -1 || true)"
+    own="$(ls "$dl"/missing-"$key"-"$i"-*.txt 2>/dev/null | sort | tail -1 || true)"
+    hand="$(ls "$dl"/missing-"$key"-h"$i"-*.txt 2>/dev/null | sort | tail -1 || true)"
+    cutp="$(ls "$dl"/missing-"$key"-c"$i"-*.txt 2>/dev/null | sort | tail -1 || true)"
     concl="$(printf '%s' "$jobs_json" | python3 -c "import json,sys
 try: j=json.load(sys.stdin)
 except Exception: j={}
 print(next((x.get('conclusion') or '' for x in j.get('jobs',[]) if x.get('name')=='crawl ($i)'),''))" 2>/dev/null || true)"
-    if [ -n "$latest" ]; then
-      grep -v '^#' "$latest" >> .state/rescue.txt || true
-    elif [ "$concl" = "success" ]; then
-      echo "::warning::Machine $i finished but left no progress file; not re-crawling its share (avoids duplicates)."
-    else
-      echo "Machine $i (${concl:-unknown}) left no progress file; its whole share goes to the rescue machine."
-      share "$i" "$mode" >> .state/rescue.txt
+    # Own list: skip it when a standby took the whole leftover and reported (h<i> covers it).
+    if [ -n "$own" ] && { [ ! -f "$dl/claim-$key-$i.txt" ] || [ -z "$hand" ]; }; then
+      grep -v '^#' "$own" >> .state/rescue.txt || true
+    fi
+    [ -n "$hand" ] && { grep -v '^#' "$hand" >> .state/rescue.txt || true; }
+    if [ -n "$cutp" ]; then
+      grep -v '^#' "$cutp" >> .state/rescue.txt || true
+    elif [ -f "$dl/cut-$key-$i.txt" ]; then
+      # A standby took the end but never reported (it died early): its part is the tail from the cut.
+      cutpid="$(awk 'NR==1{print $1}' "$dl/cut-$key-$i.txt")"
+      share "$i" "$mode" | awk -v c="$cutpid" 'f||$0==c{f=1} f' >> .state/rescue.txt || true
+      echo "Machine $i: a standby took the end of its list and left no report; that tail goes to the rescue machine."
+    fi
+    if [ -z "$own" ] && [ -z "$hand" ] && [ -z "$cutp" ] && [ ! -f "$dl/cut-$key-$i.txt" ]; then
+      if [ "$concl" = "success" ]; then
+        echo "::warning::Machine $i finished but left no progress file; not re-crawling its share (avoids duplicates)."
+      else
+        echo "Machine $i (${concl:-unknown}) left no progress file; its whole share goes to the rescue machine."
+        share "$i" "$mode" >> .state/rescue.txt
+      fi
     fi
   done
 }
@@ -45,6 +62,8 @@ if [ "$who" != "rescue" ] && [ "$who" != "rescue2" ]; then
 else
   dl="$(mktemp -d)"
   gh release download runs -p "missing-$key-*" -D "$dl" > /dev/null 2>&1 || true
+  gh release download runs -p "cut-$key-*" -D "$dl" > /dev/null 2>&1 || true
+  gh release download runs -p "claim-$key-*" -D "$dl" > /dev/null 2>&1 || true
   first="$(ls "$dl"/missing-"$key"-rescue-*.txt 2>/dev/null | sort | tail -1 || true)"
   if [ "$who" = "rescue2" ] && [ -n "$first" ]; then
     grep -v '^#' "$first" > .state/rescue.txt || true

@@ -116,6 +116,7 @@ jobs:
       AVD_STATE_KEY: ${{ secrets.AVD_STATE_KEY }}
       GSHEETS_WEBHOOK_URL: ${{ secrets.GSHEETS_WEBHOOK_URL }}
       SHARD: ${{ matrix.shard }}
+      CUT_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
       CRAWL_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
       PROGRESS_KEY: missing-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
       CRAWL_PROGRESS_HOOK: ./scripts/report_progress.sh
@@ -158,6 +159,7 @@ jobs:
       AVD_STATE_KEY: ${{ secrets.AVD_STATE_KEY }}
       GSHEETS_WEBHOOK_URL: ${{ secrets.GSHEETS_WEBHOOK_URL }}
       STANDBY_ID: ${{ matrix.id }}
+      CUT_BATCH_SIZE: "15"
       CRAWL_PROGRESS_HOOK: ./scripts/report_progress.sh
       CRAWL_BATCH_SIZE: "10"
     steps:
