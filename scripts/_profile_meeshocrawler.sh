@@ -24,6 +24,8 @@ mc_root() {
   adbs root >/dev/null 2>&1 || true
   sleep 2
   timeout 60 adb -s "$ANDROID_SERIAL" wait-for-device || die "Emulator did not come back after adb root."
+  wait_responsive 120 || die "Emulator did not respond after adb root."
+  sleep 3
   [ "$(ashell id -u)" = "0" ] || die "adb root is not available on this system image (use a google_apis image, not google_apis_playstore)."
 }
 
@@ -33,12 +35,22 @@ mc_pull_prefs() {
 }
 
 mc_push_prefs() {
-  local file="$1" tmp="/data/local/tmp/mc_prefs.xml"
-  adbs push "$file" "$tmp" >/dev/null || die "Could not push crawler settings."
-  adbs shell chmod 644 "$tmp" >/dev/null
-  adbs shell "run-as $CRAWLER_PACKAGE sh -c 'mkdir -p shared_prefs && cp $tmp $MC_PREFS && chmod 660 $MC_PREFS'" \
-    || die "Could not write the crawler's settings with run-as (is the APK a debug build?)."
-  adbs shell rm -f "$tmp" >/dev/null 2>&1 || true
+  # The emulator can drop off adb for a moment (e.g. right after adbd restarts as root);
+  # wait for it to come back and retry instead of failing the whole attempt.
+  local file="$1" tmp="/data/local/tmp/mc_prefs.xml" try
+  for try in 1 2 3 4 5; do
+    timeout 60 adb -s "$ANDROID_SERIAL" wait-for-device >/dev/null 2>&1 || true
+    if adbs push "$file" "$tmp" >/dev/null 2>&1 \
+       && adbs shell chmod 644 "$tmp" >/dev/null 2>&1 \
+       && adbs shell "run-as $CRAWLER_PACKAGE sh -c 'mkdir -p shared_prefs && cp $tmp $MC_PREFS && chmod 660 $MC_PREFS'" >/dev/null 2>&1; then
+      adbs shell rm -f "$tmp" >/dev/null 2>&1 || true
+      return 0
+    fi
+    warn "Could not write the crawler's settings (try $try/5); waiting for the emulator..."
+    sleep $(( try * 3 ))
+    wait_responsive 120 || true
+  done
+  die "Could not write the crawler's settings after 5 tries (is the APK a debug build?)."
 }
 
 # Called with the crawler's service disabled. Writes PID lists, turns off the app's own
