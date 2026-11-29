@@ -259,61 +259,71 @@ if logged_out_by_activity "$comp"; then logout_fail "login activity $comp is sho
 if logged_out_by_ui; then logout_fail "the login screen text is showing"; fi
 log "Meesho login looks OK."
 
-# One crawl round: trigger, then watch until the CSV settles (done), the run stalls
-# (no CSV after the expected time: the crawler froze on a product), or the deadline.
-crawl_round() {
-  local list_count="$1" round="$2" now state last_state="" last_change stall_at win comp fg_pkg
-  local relaunches=0 strikes=0 login_strikes=0 last_progress progress_line="" line
-  wait_responsive 240 || die "The emulator stopped responding before the crawl started."
-  adbs logcat -c >/dev/null 2>&1 || true
-  adbs shell "mkdir -p /sdcard/Download && touch $DEVICE_MARKER" >/dev/null \
-    || die "Could not prepare the crawl on the emulator (adb did not answer)."
-  sleep 1
-  log "Enabling the crawler AccessibilityService..."
-  set_accessibility "$CRAWLER_SERVICE" 1
-  sleep 3
-  trigger_crawl
-  ROUND_START=$(date +%s); last_change=$ROUND_START; last_progress=$ROUND_START
-  stall_at=0
-  if [ "${CRAWL_STALL_PER_PID:-0}" -gt 0 ] && [ "$list_count" -gt 0 ]; then
-    stall_at=$(( ROUND_START + list_count * CRAWL_STALL_PER_PID + ${CRAWL_STALL_GRACE:-180} ))
-  fi
-  log "Round $round: $list_count PIDs (stall limit $([ "$stall_at" -gt 0 ] && echo "$(( stall_at - ROUND_START ))s" || echo off))."
+# ------------------------------------------------------------------ batches
+# The crawler gets small batches. Each batch writes its own CSV, which is uploaded at
+# once, so a freeze loses at most one batch. A frozen batch is retried, then split in
+# half to isolate the bad PID; two freezes in a row restart the emulator.
+
+BATCH_SIZE="${CRAWL_BATCH_SIZE:-15}"
+# PIDs are private: details that name PIDs go to logs/private.txt (part of the private
+# diagnostics), never to the console, which is public on the engine repo.
+plog() { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*" >> "$LOG_DIR/private.txt"; }
+STALL_IDLE="${CRAWL_STALL_IDLE_SEC:-120}"
+DIAG_DIR="$LOG_DIR/diag"
+mkdir -p "$DIAG_DIR" "$OUT_DIR"
+MISSING_FILE="$OUT_DIR/missing.txt"
+# PIDs crawled so far in this run. Kept across a restart of this script within the same
+# run (CRAWL_RUN_ID), so a retry only crawls what is still missing and nothing is uploaded twice.
+DONE_FILE="$STATE_DIR/done_${CRAWL_RUN_ID:-$RUN_TS}.txt"
+touch "$DONE_FILE"
+ALL_PULLED=()
+FAILED=()
+deadline=$(( $(date +%s) + CRAWL_TIMEOUT_MIN * 60 ))
+
+screen_hash() { ADB_TIMEOUT=20 adbs exec-out screencap 2>/dev/null | md5sum | cut -c1-12; }
+
+save_diag() {
+  local tag="$1" d
+  d="$DIAG_DIR/$(date +%H%M%S)_$tag"; mkdir -p "$d"
+  ADB_TIMEOUT=20 adbs exec-out screencap -p > "$d/screen.png" 2>/dev/null || true
+  focused_window > "$d/focus.txt" 2>/dev/null || true
+  ADB_TIMEOUT=30 adbs shell uiautomator dump /sdcard/diag.xml >/dev/null 2>&1 \
+    && ADB_TIMEOUT=30 adbs pull /sdcard/diag.xml "$d/window.xml" >/dev/null 2>&1 || true
+  ADB_TIMEOUT=30 adbs logcat -d -t 3000 > "$d/logcat.txt" 2>/dev/null || true
+  log "Saved diagnostics ($tag) for private review."
+}
+
+# Watch one batch until its CSV appears and settles (done), the screen freezes or the
+# batch runs far over time (stall), or the overall deadline passes (timeout).
+watch_batch() {
+  local n="$1" t0 now state last_state="" last_change hash last_hash="" last_screen limit
+  local win comp fg_pkg strikes=0 login_strikes=0 relaunches=0
+  t0=$(date +%s); last_change=$t0; last_screen=$t0
+  limit=$(( t0 + n * ${CRAWL_STALL_PER_PID:-12} + ${CRAWL_STALL_GRACE:-120} ))
   while :; do
     sleep "$POLL_SEC"
     now=$(date +%s)
-    emulator_online || { save_logcat; die "The emulator went offline during the crawl. See $LOG_DIR/emulator.log"; }
+    if ! emulator_online; then BATCH_STATUS="dead"; return 0; fi
     state="$(device_csv_state)"
-    if [ "$state" != "$last_state" ]; then
-      last_state="$state"; last_change=$now
-      [ -n "$state" ] && log "CSV output updated ($(wc -l <<< "$state") file(s))."
-    fi
-    if [ -n "${CRAWLER_DONE_LOGCAT:-}" ] && adbs logcat -d 2>/dev/null | grep -qE -- "$CRAWLER_DONE_LOGCAT"; then
-      ROUND_STATUS="done"; log "Crawler reported completion in logcat."; return 0
-    fi
-    if [ -n "$state" ] && [ $(( now - last_change )) -ge "$IDLE_SEC" ]; then
-      ROUND_STATUS="done"; log "Round $round finished in $(( now - ROUND_START ))s."; return 0
-    fi
-    if [ "$now" -ge "$deadline" ]; then ROUND_STATUS="timeout"; return 0; fi
-    # Progress signal: Android logs every Meesho page the crawler opens (one or more per PID).
-    if [ -n "${CRAWL_PROGRESS_REGEX:-}" ] && [ -z "$state" ]; then
-      line="$(adbs logcat -d -v time -s ActivityTaskManager:I 2>/dev/null | grep -E -- "$CRAWL_PROGRESS_REGEX" | tail -1 || true)"
-      if [ -n "$line" ] && [ "$line" != "$progress_line" ]; then progress_line="$line"; last_progress=$now; fi
-      if [ -n "$progress_line" ] && [ $(( now - last_progress )) -ge "${CRAWL_STALL_IDLE_SEC:-90}" ]; then
-        ROUND_STATUS="stall"; warn "Round $round: no new Meesho page for $(( now - last_progress ))s; the crawler looks frozen."; return 0
+    if [ "$state" != "$last_state" ]; then last_state="$state"; last_change=$now; fi
+    if [ -n "$state" ] && [ $(( now - last_change )) -ge "$IDLE_SEC" ]; then BATCH_STATUS="done"; return 0; fi
+    if [ "$now" -ge "$deadline" ]; then BATCH_STATUS="timeout"; return 0; fi
+    if [ -z "$state" ]; then
+      hash="$(screen_hash)"
+      if [ -n "$hash" ] && [ "$hash" != "$last_hash" ]; then last_hash="$hash"; last_screen=$now; fi
+      if [ $(( now - last_screen )) -ge "$STALL_IDLE" ]; then
+        warn "Screen unchanged for $(( now - last_screen ))s: the crawler looks frozen."; BATCH_STATUS="stall"; return 0
+      fi
+      if [ "$now" -ge "$limit" ]; then
+        warn "Batch ran $(( now - t0 ))s without finishing."; BATCH_STATUS="stall"; return 0
       fi
     fi
-    if [ "$stall_at" -gt 0 ] && [ -z "$state" ] && [ "$now" -ge "$stall_at" ]; then
-      ROUND_STATUS="stall"; warn "Round $round: no result after $(( now - ROUND_START ))s; the crawler looks frozen."; return 0
-    fi
-
     # Crash / ANR / logout guard.
     win="$(focused_window)"
     comp="$(focused_component "$win")"
     fg_pkg="${comp%%/*}"
     if grep -qE "Application (Not Responding|Error)" <<< "$win"; then
-      warn "Crash/ANR dialog: $win"
-      strikes=2
+      warn "Crash/ANR dialog: $win"; strikes=2
     elif logged_out_by_activity "$comp"; then
       login_strikes=$(( login_strikes + 1 ))
       if [ "$login_strikes" -ge 2 ]; then save_logcat; logout_fail "login activity $comp appeared during the crawl"; fi
@@ -321,81 +331,129 @@ crawl_round() {
     elif [ -n "$fg_pkg" ] && [ "$fg_pkg" != "$MEESHO_PKG" ] && [ "$fg_pkg" != "$CRAWLER_PACKAGE" ] \
          && ! grep -qE -- "$ALLOWED_FOREGROUND_REGEX" <<< "$fg_pkg"; then
       strikes=$(( strikes + 1 ))
-      log "Meesho is not in the foreground ($fg_pkg), check $strikes/2."
     else
       strikes=0; login_strikes=0
     fi
     if [ "$strikes" -ge 2 ]; then
       relaunches=$(( relaunches + 1 ))
-      [ "$relaunches" -le "$MAX_RELAUNCH" ] || { save_logcat; die "Meesho dropped out $MAX_RELAUNCH times; giving up. See $LOG_DIR/crawl_${RUN_TS}_logcat.txt"; }
-      relaunch_meesho
-      strikes=0
+      if [ "$relaunches" -gt "$MAX_RELAUNCH" ]; then BATCH_STATUS="stall"; return 0; fi
+      relaunch_meesho; strikes=0
     fi
   done
 }
 
-deadline=$(( $(date +%s) + CRAWL_TIMEOUT_MIN * 60 ))
-MAX_ROUNDS="${CRAWL_MAX_ROUNDS:-4}"
-ALL_PULLED=()
-SKIPPED=()
-status="timeout"
-round=1
-list_count="${MC_PID_COUNT:-0}"
-log "Crawl running (mode=$CRAWL_MODE, timeout ${CRAWL_TIMEOUT_MIN} min)."
-while :; do
-  crawl_round "$list_count" "$round"
-  if [ "$ROUND_STATUS" != "done" ] && has_hook profile_stop; then profile_stop; fi
+# Start the crawler on one batch file. Crawler and service are restarted fresh.
+start_batch() {
+  local file="$1"
+  profile_set_run_list "$file"
+  wait_responsive 240 || return 1
+  adbs logcat -c >/dev/null 2>&1 || true
+  adbs shell "mkdir -p /sdcard/Download && touch $DEVICE_MARKER" >/dev/null || return 1
+  sleep 1
+  set_accessibility "$CRAWLER_SERVICE" 1
+  sleep 3
+  trigger_crawl
+}
+
+# Pull this batch's CSV(s), record crawled PIDs, upload at once.
+collect_batch() {
+  local idx="$1" state f out
   state="$(device_csv_state)"
-  if [ -n "$state" ]; then
-    pull_csvs "$state"
-    for f in "${PULLED[@]}"; do
-      mv "$f" "${f%.csv}_r${round}.csv"; ALL_PULLED+=("${f%.csv}_r${round}.csv")
-    done
+  [ -n "$state" ] || return 0
+  pull_csvs "$state"
+  for f in "${PULLED[@]}"; do
+    out="${f%.csv}_b${idx}.csv"; mv "$f" "$out"; ALL_PULLED+=("$out")
+    python3 "$REPO_ROOT/scripts/crawl_merge.py" pids "$out" >> "$DONE_FILE"
+    log "Batch $idx: $(( $(wc -l < "$out") - 1 )) rows."
+    if [ "$UPLOAD" = 1 ] && [ "${CRAWLER_APP_UPLOADS:-0}" != 1 ]; then
+      python3 "$REPO_ROOT/scripts/upload_to_sheets.py" --csv "$out" \
+        || warn "Upload of batch $idx failed; it is kept in $(basename "$out") and listed for the rescue step."
+    fi
+  done
+}
+
+# Write the PIDs not crawled yet (for the rescue machine) and report progress.
+write_missing() {
+  python3 "$REPO_ROOT/scripts/crawl_merge.py" remaining-pids "$RUN_LIST_ALL" "$MISSING_FILE" "$DONE_FILE" >/dev/null
+  if [ -n "${CRAWL_PROGRESS_HOOK:-}" ]; then "$CRAWL_PROGRESS_HOOK" "$MISSING_FILE" || true; fi
+}
+
+restart_emulator() {
+  warn "Restarting the emulator."
+  stop_emulator || true
+  pkill -9 -f -- "-avd ${AVD_NAME}( |\$)" 2>/dev/null || true
+  sleep 3
+  "$REPO_ROOT/scripts/start_emulator.sh"
+  setup_crawler
+}
+
+RUN_LIST_ALL="$STATE_DIR/run_list_all.txt"
+cp "$(profile_run_list)" "$RUN_LIST_ALL"
+total="$(grep -c . "$RUN_LIST_ALL" || true)"
+QDIR="$STATE_DIR/queue"; rm -rf "$QDIR"; mkdir -p "$QDIR"
+split -l "$BATCH_SIZE" -d -a 4 "$RUN_LIST_ALL" "$QDIR/q"
+mapfile -t QUEUE < <(ls "$QDIR"/q* 2>/dev/null)
+log "Crawl running: $total PIDs in ${#QUEUE[@]} batches of up to $BATCH_SIZE (mode=$CRAWL_MODE)."
+write_missing
+
+idx=0; consecutive_stalls=0; status="done"
+declare -A TRIES=()
+while [ "${#QUEUE[@]}" -gt 0 ]; do
+  if [ "$(date +%s)" -ge "$deadline" ]; then status="timeout"; warn "Time limit reached; ${#QUEUE[@]} batch(es) left for the rescue step."; break; fi
+  file="${QUEUE[0]}"; QUEUE=("${QUEUE[@]:1}")
+  # Drop PIDs already crawled (a retried batch may have partial results).
+  python3 "$REPO_ROOT/scripts/crawl_merge.py" remaining-pids "$file" "$file.todo" "$DONE_FILE" >/dev/null
+  n="$(grep -c . "$file.todo" || true)"
+  [ "${n:-0}" -gt 0 ] || continue
+  idx=$(( idx + 1 ))
+  log "Batch $idx: $n PIDs ($(sort -u "$DONE_FILE" | grep -c . || true)/$total done)."
+  if ! start_batch "$file.todo"; then BATCH_STATUS="dead"; else watch_batch "$n"; fi
+  if [ "$BATCH_STATUS" = "stall" ] || [ "$BATCH_STATUS" = "dead" ]; then
+    save_diag "batch${idx}_${BATCH_STATUS}"
+    [ "$BATCH_STATUS" = "stall" ] && has_hook profile_stop && profile_stop
   fi
-  if [ "$ROUND_STATUS" = "done" ]; then status="done"; break; fi
-  if [ "$ROUND_STATUS" = "timeout" ]; then status="timeout"; break; fi
-  # Stalled: re-crawl only what's missing, skipping the product it froze on.
-  if ! has_hook profile_run_list || [ "$round" -ge "$MAX_ROUNDS" ]; then status="stall"; break; fi
-  run_list="$(profile_run_list)"
-  remaining="$STATE_DIR/remaining.txt"
-  python3 "$REPO_ROOT/scripts/crawl_merge.py" remaining "$run_list" "$remaining" "${ALL_PULLED[@]}"
-  stuck="$(head -1 "$remaining")"
-  if [ -n "$stuck" ]; then
-    SKIPPED+=("$stuck"); warn "Skipping PID $stuck (the crawler froze on it)."
-    tail -n +2 "$remaining" > "$remaining.tmp" && mv "$remaining.tmp" "$remaining"
-  fi
-  list_count="$(grep -c . "$remaining" || true)"
-  if [ "${list_count:-0}" -eq 0 ]; then status="done"; break; fi
-  round=$(( round + 1 ))
-  log "Retrying the remaining $list_count PIDs (round $round of up to $MAX_ROUNDS)..."
-  profile_set_run_list "$remaining"
+  collect_batch "$idx"
+  write_missing
+  case "$BATCH_STATUS" in
+    done) consecutive_stalls=0 ;;
+    timeout) status="timeout"; QUEUE=("$file" "${QUEUE[@]}"); break ;;
+    *)
+      consecutive_stalls=$(( consecutive_stalls + 1 ))
+      # The crawler works in list order, so it froze on the first PID it didn't finish.
+      # Set that PID aside (retried alone later) and carry on with the rest straight away.
+      python3 "$REPO_ROOT/scripts/crawl_merge.py" remaining-pids "$file" "$file.left" "$DONE_FILE" >/dev/null
+      suspect="$(head -1 "$file.left")"
+      if [ -n "$suspect" ]; then
+        tail -n +2 "$file.left" > "$file.rest"
+        [ -s "$file.rest" ] && QUEUE=("$file.rest" "${QUEUE[@]}")
+        TRIES[$suspect]=$(( ${TRIES[$suspect]:-0} + 1 ))
+        if [ "${TRIES[$suspect]}" -ge 2 ]; then
+          FAILED+=("$suspect"); warn "A PID froze the crawler twice; leaving it for the rescue step."
+          plog "PID $suspect froze the crawler twice."
+        else
+          printf '%s\n' "$suspect" > "$QDIR/suspect_$suspect"; QUEUE+=("$QDIR/suspect_$suspect")
+          log "One PID looks like the cause; it will be retried alone at the end."
+          plog "PID $suspect suspected of freezing the crawler (batch $idx)."
+        fi
+      fi
+      if [ "$BATCH_STATUS" = "dead" ] || [ "$consecutive_stalls" -ge 2 ]; then restart_emulator; consecutive_stalls=0; fi
+      ;;
+  esac
 done
 
 if has_hook profile_finish; then profile_finish; fi
 save_logcat
-[ "${#ALL_PULLED[@]}" -gt 0 ] || die "No CSV was written by the crawler (status: $status). Check $LOG_DIR/crawl_${RUN_TS}_logcat.txt and ./scripts/debug_screen.sh"
-if [ "${#ALL_PULLED[@]}" -gt 1 ]; then
+write_missing
+done_n="$(sort -u "$DONE_FILE" | grep -c . || true)"
+missing_n="$(grep -c . "$MISSING_FILE" || true)"
+if [ "${#ALL_PULLED[@]}" -gt 0 ]; then
   latest="$OUT_DIR/${RUN_TS}_combined.csv"
   python3 "$REPO_ROOT/scripts/crawl_merge.py" combine "$latest" "${ALL_PULLED[@]}"
-  mkdir -p "$OUT_DIR/parts"; mv "${ALL_PULLED[@]}" "$OUT_DIR/parts/"
-else
-  latest="${ALL_PULLED[0]}"
 fi
-log "Latest CSV: output/$(basename "$latest") ($(( $(wc -l < "$latest") - 1 )) data rows)"
-[ "${#SKIPPED[@]}" -eq 0 ] || warn "Skipped ${#SKIPPED[@]} PID(s) the crawler froze on: ${SKIPPED[*]}"
-[ "$status" = "stall" ] && status="done" && warn "Gave up retrying after $MAX_ROUNDS rounds; uploading what was crawled."
-
-if [ "$status" != "done" ]; then
-  warn "Crawl hit the ${CRAWL_TIMEOUT_MIN}-minute timeout; the CSV may be partial. Not uploading."
-  warn "Upload it manually if it looks fine: python3 scripts/upload_to_sheets.py --csv \"$latest\""
-  exit 3
-fi
-
-if [ "${CRAWLER_APP_UPLOADS:-0}" = 1 ]; then
-  log "The crawler app uploaded rows to the webhook itself (CRAWLER_APP_UPLOADS=1); skipping the upload script."
-elif [ "$UPLOAD" = 1 ]; then
-  python3 "$REPO_ROOT/scripts/upload_to_sheets.py" --csv "$latest"
-else
-  log "--no-upload given; skipping Google Sheets upload."
+log "Result: ${done_n:-0}/$total PIDs crawled, ${missing_n:-0} missing ($status)."
+[ "${#FAILED[@]}" -eq 0 ] || { warn "${#FAILED[@]} PID(s) froze the crawler twice (listed in the private log)."; plog "Froze twice: ${FAILED[*]}"; }
+if [ "${missing_n:-0}" -gt 0 ]; then
+  warn "${missing_n} PID(s) not crawled; they are in output/missing.txt for the rescue step."
+  exit 5
 fi
 log "Crawl finished."
