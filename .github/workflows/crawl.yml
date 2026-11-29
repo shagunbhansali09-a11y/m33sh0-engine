@@ -25,7 +25,7 @@ on:
         default: full
       shards:
         description: Machines crawling in parallel
-        default: "4"
+        default: "8"
       limit:
         description: Only the first N PIDs (0 = all). For tests.
         default: "0"
@@ -54,7 +54,7 @@ env:
   ANDROID_AVD_HOME: /home/vscode/.android/avd
   ANDROID_SERIAL: emulator-5554
   CRAWL_MODE: ${{ inputs.mode || 'full' }}
-  SHARDS: ${{ inputs.shards || '4' }}
+  SHARDS: ${{ inputs.shards || '8' }}
   LIMIT: ${{ inputs.limit || '0' }}
   UPLOAD: ${{ inputs.upload == false && 'false' || 'true' }}
   RUN_KEY: ${{ github.run_id }}-${{ github.run_attempt }}
