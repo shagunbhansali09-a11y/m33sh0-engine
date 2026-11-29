@@ -264,8 +264,10 @@ log "Meesho login looks OK."
 crawl_round() {
   local list_count="$1" round="$2" now state last_state="" last_change stall_at win comp fg_pkg
   local relaunches=0 strikes=0 login_strikes=0 last_progress progress_line="" line
+  wait_responsive 240 || die "The emulator stopped responding before the crawl started."
   adbs logcat -c >/dev/null 2>&1 || true
-  adbs shell "mkdir -p /sdcard/Download && touch $DEVICE_MARKER" >/dev/null
+  adbs shell "mkdir -p /sdcard/Download && touch $DEVICE_MARKER" >/dev/null \
+    || die "Could not prepare the crawl on the emulator (adb did not answer)."
   sleep 1
   log "Enabling the crawler AccessibilityService..."
   set_accessibility "$CRAWLER_SERVICE" 1

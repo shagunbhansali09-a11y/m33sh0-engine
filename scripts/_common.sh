@@ -93,6 +93,20 @@ wait_for_boot() {
   log "Boot completed."
 }
 
+# Wait until the emulator answers quickly again (it can be swamped for a minute or two
+# right after boot or after Meesho starts).
+wait_responsive() {
+  local limit="${1:-240}" t0 waited
+  t0=$(date +%s)
+  until [ "$(ADB_TIMEOUT=15 ashell echo ok)" = "ok" ]; do
+    waited=$(( $(date +%s) - t0 ))
+    [ "$waited" -lt "$limit" ] || return 1
+    [ "$waited" -ge 15 ] && [ $(( waited % 30 )) -lt 3 ] && log "Emulator is busy; waiting (${waited}s)..."
+    sleep 3
+  done
+  return 0
+}
+
 tune_device() {
   adbs shell settings put global window_animation_scale 0 >/dev/null 2>&1 || true
   adbs shell settings put global transition_animation_scale 0 >/dev/null 2>&1 || true
@@ -274,4 +288,5 @@ focused_component() {
 launch_meesho() {
   adbs shell monkey -p "$MEESHO_PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 \
     || warn "Could not launch $MEESHO_PKG"
+  wait_responsive 240 || die "The emulator stopped responding after starting Meesho."
 }

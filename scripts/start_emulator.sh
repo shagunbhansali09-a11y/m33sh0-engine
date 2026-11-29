@@ -26,6 +26,7 @@ else
   wait_for_boot
 fi
 
+wait_responsive 300 || die "The emulator booted but does not respond."
 tune_device
 ensure_meesho_installed
 log "Emulator ready: $ANDROID_SERIAL"
