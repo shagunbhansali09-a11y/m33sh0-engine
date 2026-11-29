@@ -257,78 +257,121 @@ if logged_out_by_activity "$comp"; then logout_fail "login activity $comp is sho
 if logged_out_by_ui; then logout_fail "the login screen text is showing"; fi
 log "Meesho login looks OK."
 
-adbs logcat -c >/dev/null 2>&1 || true
-adbs shell "mkdir -p /sdcard/Download && touch $DEVICE_MARKER" >/dev/null
-sleep 1
+# One crawl round: trigger, then watch until the CSV settles (done), the run stalls
+# (no CSV after the expected time: the crawler froze on a product), or the deadline.
+crawl_round() {
+  local list_count="$1" round="$2" now state last_state="" last_change stall_at win comp fg_pkg
+  local relaunches=0 strikes=0 login_strikes=0
+  adbs logcat -c >/dev/null 2>&1 || true
+  adbs shell "mkdir -p /sdcard/Download && touch $DEVICE_MARKER" >/dev/null
+  sleep 1
+  log "Enabling the crawler AccessibilityService..."
+  set_accessibility "$CRAWLER_SERVICE" 1
+  sleep 3
+  trigger_crawl
+  ROUND_START=$(date +%s); last_change=$ROUND_START
+  stall_at=0
+  if [ "${CRAWL_STALL_PER_PID:-0}" -gt 0 ] && [ "$list_count" -gt 0 ]; then
+    stall_at=$(( ROUND_START + list_count * CRAWL_STALL_PER_PID + ${CRAWL_STALL_GRACE:-180} ))
+  fi
+  log "Round $round: $list_count PIDs (stall limit $([ "$stall_at" -gt 0 ] && echo "$(( stall_at - ROUND_START ))s" || echo off))."
+  while :; do
+    sleep "$POLL_SEC"
+    now=$(date +%s)
+    emulator_online || { save_logcat; die "The emulator went offline during the crawl. See $LOG_DIR/emulator.log"; }
+    state="$(device_csv_state)"
+    if [ "$state" != "$last_state" ]; then
+      last_state="$state"; last_change=$now
+      [ -n "$state" ] && log "CSV output updated ($(wc -l <<< "$state") file(s))."
+    fi
+    if [ -n "${CRAWLER_DONE_LOGCAT:-}" ] && adbs logcat -d 2>/dev/null | grep -qE -- "$CRAWLER_DONE_LOGCAT"; then
+      ROUND_STATUS="done"; log "Crawler reported completion in logcat."; return 0
+    fi
+    if [ -n "$state" ] && [ $(( now - last_change )) -ge "$IDLE_SEC" ]; then
+      ROUND_STATUS="done"; log "Round $round finished in $(( now - ROUND_START ))s."; return 0
+    fi
+    if [ "$now" -ge "$deadline" ]; then ROUND_STATUS="timeout"; return 0; fi
+    if [ "$stall_at" -gt 0 ] && [ -z "$state" ] && [ "$now" -ge "$stall_at" ]; then
+      ROUND_STATUS="stall"; warn "Round $round: no result after $(( now - ROUND_START ))s; the crawler looks frozen."; return 0
+    fi
 
-log "Enabling the crawler AccessibilityService..."
-set_accessibility "$CRAWLER_SERVICE" 1
-sleep 3
-trigger_crawl
+    # Crash / ANR / logout guard.
+    win="$(focused_window)"
+    comp="$(focused_component "$win")"
+    fg_pkg="${comp%%/*}"
+    if grep -qE "Application (Not Responding|Error)" <<< "$win"; then
+      warn "Crash/ANR dialog: $win"
+      strikes=2
+    elif logged_out_by_activity "$comp"; then
+      login_strikes=$(( login_strikes + 1 ))
+      if [ "$login_strikes" -ge 2 ]; then save_logcat; logout_fail "login activity $comp appeared during the crawl"; fi
+      continue
+    elif [ -n "$fg_pkg" ] && [ "$fg_pkg" != "$MEESHO_PKG" ] && [ "$fg_pkg" != "$CRAWLER_PACKAGE" ] \
+         && ! grep -qE -- "$ALLOWED_FOREGROUND_REGEX" <<< "$fg_pkg"; then
+      strikes=$(( strikes + 1 ))
+      log "Meesho is not in the foreground ($fg_pkg), check $strikes/2."
+    else
+      strikes=0; login_strikes=0
+    fi
+    if [ "$strikes" -ge 2 ]; then
+      relaunches=$(( relaunches + 1 ))
+      [ "$relaunches" -le "$MAX_RELAUNCH" ] || { save_logcat; die "Meesho dropped out $MAX_RELAUNCH times; giving up. See $LOG_DIR/crawl_${RUN_TS}_logcat.txt"; }
+      relaunch_meesho
+      strikes=0
+    fi
+  done
+}
 
-start_ts=$(date +%s)
-deadline=$(( start_ts + CRAWL_TIMEOUT_MIN * 60 ))
-last_state=""; last_change=$start_ts; relaunches=0; strikes=0; login_strikes=0
+deadline=$(( $(date +%s) + CRAWL_TIMEOUT_MIN * 60 ))
+MAX_ROUNDS="${CRAWL_MAX_ROUNDS:-4}"
+ALL_PULLED=()
+SKIPPED=()
 status="timeout"
-log "Crawl running (mode=$CRAWL_MODE, timeout ${CRAWL_TIMEOUT_MIN} min, done after ${IDLE_SEC}s with no CSV changes)."
-
+round=1
+list_count="${MC_PID_COUNT:-0}"
+log "Crawl running (mode=$CRAWL_MODE, timeout ${CRAWL_TIMEOUT_MIN} min)."
 while :; do
-  sleep "$POLL_SEC"
-  now=$(date +%s)
-
-  emulator_online || { save_logcat; die "The emulator went offline during the crawl. See $LOG_DIR/emulator.log"; }
-
+  crawl_round "$list_count" "$round"
+  if [ "$ROUND_STATUS" != "done" ] && has_hook profile_stop; then profile_stop; fi
   state="$(device_csv_state)"
-  if [ "$state" != "$last_state" ]; then
-    last_state="$state"; last_change=$now
-    [ -n "$state" ] && log "CSV output updated ($(wc -l <<< "$state") file(s))."
+  if [ -n "$state" ]; then
+    pull_csvs "$state"
+    for f in "${PULLED[@]}"; do
+      mv "$f" "${f%.csv}_r${round}.csv"; ALL_PULLED+=("${f%.csv}_r${round}.csv")
+    done
   fi
-
-  if [ -n "${CRAWLER_DONE_LOGCAT:-}" ] && adbs logcat -d 2>/dev/null | grep -qE -- "$CRAWLER_DONE_LOGCAT"; then
-    status="done"; log "Crawler reported completion in logcat."; break
+  if [ "$ROUND_STATUS" = "done" ]; then status="done"; break; fi
+  if [ "$ROUND_STATUS" = "timeout" ]; then status="timeout"; break; fi
+  # Stalled: re-crawl only what's missing, skipping the product it froze on.
+  if ! has_hook profile_run_list || [ "$round" -ge "$MAX_ROUNDS" ]; then status="stall"; break; fi
+  run_list="$(profile_run_list)"
+  remaining="$STATE_DIR/remaining.txt"
+  python3 "$REPO_ROOT/scripts/crawl_merge.py" remaining "$run_list" "$remaining" "${ALL_PULLED[@]}"
+  stuck="$(head -1 "$remaining")"
+  if [ -n "$stuck" ]; then
+    SKIPPED+=("$stuck"); warn "Skipping PID $stuck (the crawler froze on it)."
+    tail -n +2 "$remaining" > "$remaining.tmp" && mv "$remaining.tmp" "$remaining"
   fi
-  if [ -n "$state" ] && [ $(( now - last_change )) -ge "$IDLE_SEC" ]; then
-    status="done"; log "No CSV changes for ${IDLE_SEC}s; treating the crawl as finished."; break
-  fi
-  if [ "$now" -ge "$deadline" ]; then
-    break
-  fi
-
-  # Crash / ANR / logout guard.
-  win="$(focused_window)"
-  comp="$(focused_component "$win")"
-  fg_pkg="${comp%%/*}"
-  if grep -qE "Application (Not Responding|Error)" <<< "$win"; then
-    warn "Crash/ANR dialog: $win"
-    strikes=2
-  elif logged_out_by_activity "$comp"; then
-    login_strikes=$(( login_strikes + 1 ))
-    if [ "$login_strikes" -ge 2 ]; then save_logcat; logout_fail "login activity $comp appeared during the crawl"; fi
-    continue
-  elif [ -n "$fg_pkg" ] && [ "$fg_pkg" != "$MEESHO_PKG" ] && [ "$fg_pkg" != "$CRAWLER_PACKAGE" ] \
-       && ! grep -qE -- "$ALLOWED_FOREGROUND_REGEX" <<< "$fg_pkg"; then
-    strikes=$(( strikes + 1 ))
-    log "Meesho is not in the foreground ($fg_pkg), check $strikes/2."
-  else
-    strikes=0; login_strikes=0
-  fi
-  if [ "$strikes" -ge 2 ]; then
-    relaunches=$(( relaunches + 1 ))
-    [ "$relaunches" -le "$MAX_RELAUNCH" ] || { save_logcat; die "Meesho dropped out $MAX_RELAUNCH times; giving up. See $LOG_DIR/crawl_${RUN_TS}_logcat.txt"; }
-    relaunch_meesho
-    strikes=0
-  fi
+  list_count="$(grep -c . "$remaining" || true)"
+  if [ "${list_count:-0}" -eq 0 ]; then status="done"; break; fi
+  round=$(( round + 1 ))
+  log "Retrying the remaining $list_count PIDs (round $round of up to $MAX_ROUNDS)..."
+  profile_set_run_list "$remaining"
 done
 
-if [ "$status" != "done" ] && has_hook profile_stop; then profile_stop; fi
 if has_hook profile_finish; then profile_finish; fi
 save_logcat
-final_state="$(device_csv_state)"
-[ -n "$final_state" ] || die "No CSV was written by the crawler (status: $status). Check $LOG_DIR/crawl_${RUN_TS}_logcat.txt and ./scripts/debug_screen.sh"
-pull_csvs "$final_state"
-[ "${#PULLED[@]}" -gt 0 ] || die "CSV files were found on the device but could not be pulled."
-latest="${PULLED[${#PULLED[@]}-1]}"
+[ "${#ALL_PULLED[@]}" -gt 0 ] || die "No CSV was written by the crawler (status: $status). Check $LOG_DIR/crawl_${RUN_TS}_logcat.txt and ./scripts/debug_screen.sh"
+if [ "${#ALL_PULLED[@]}" -gt 1 ]; then
+  latest="$OUT_DIR/${RUN_TS}_combined.csv"
+  python3 "$REPO_ROOT/scripts/crawl_merge.py" combine "$latest" "${ALL_PULLED[@]}"
+  mkdir -p "$OUT_DIR/parts"; mv "${ALL_PULLED[@]}" "$OUT_DIR/parts/"
+else
+  latest="${ALL_PULLED[0]}"
+fi
 log "Latest CSV: output/$(basename "$latest") ($(( $(wc -l < "$latest") - 1 )) data rows)"
+[ "${#SKIPPED[@]}" -eq 0 ] || warn "Skipped ${#SKIPPED[@]} PID(s) the crawler froze on: ${SKIPPED[*]}"
+[ "$status" = "stall" ] && status="done" && warn "Gave up retrying after $MAX_ROUNDS rounds; uploading what was crawled."
 
 if [ "$status" != "done" ]; then
   warn "Crawl hit the ${CRAWL_TIMEOUT_MIN}-minute timeout; the CSV may be partial. Not uploading."

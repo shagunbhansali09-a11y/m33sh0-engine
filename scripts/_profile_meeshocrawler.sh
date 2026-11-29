@@ -142,3 +142,19 @@ profile_finish() {
     log "Full PID list restored after the test run."
   fi
 }
+
+# Path of the PID list the current run uses (written by profile_prepare).
+profile_run_list() { printf '%s' "$STATE_DIR/mc_run_list.txt"; }
+
+# Replace the list the crawler runs (for a retry round). Crawler must not be running.
+profile_set_run_list() {
+  local list="$1" cur="$STATE_DIR/mc_prefs_current.xml" new="$STATE_DIR/mc_prefs_new.xml"
+  set_accessibility "$CRAWLER_SERVICE" 0
+  adbs shell am force-stop "$CRAWLER_PACKAGE" >/dev/null 2>&1 || true
+  mc_pull_prefs "$cur"
+  "${PREFS_PY[@]}" apply "$cur" "$new" --set-file "saved_skus_full=$list"
+  mc_push_prefs "$new"
+  MC_PID_COUNT="$(grep -c . "$list" || true)"
+  cp "$list" "$STATE_DIR/mc_run_list.txt"
+  relaunch_meesho
+}
