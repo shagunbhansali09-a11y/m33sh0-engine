@@ -14,7 +14,8 @@ elif [ -s pids/"${CRAWL_MODE:-full}".txt ]; then
 else
   left=0
 fi
-for f in "$dl"/missing-"$key"-*; do
+gh release download runs -p "claim-$key-*" -D "$dl" > /dev/null 2>&1 || true
+for f in "$dl"/missing-"$key"-* "$dl"/claim-"$key"-*; do
   [ -f "$f" ] && gh release delete-asset runs "$(basename "$f")" -y > /dev/null 2>&1
 done
 rm -rf "$dl"

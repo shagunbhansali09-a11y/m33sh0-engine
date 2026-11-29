@@ -141,8 +141,40 @@ jobs:
         if: always() && steps.pids.outputs.count != '0'
         run: ./scripts/save_diagnostics.sh "diag-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}"
 
+  standby:
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        id: [1, 2]
+    env:
+      GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+      GH_REPO: shagunbhansali09-a11y/meesho-crawler
+      PUBLIC_TOKEN: ${{ github.token }}
+      IN_PROXY_URL: ${{ secrets.IN_PROXY_URL }}
+      AVD_STATE_KEY: ${{ secrets.AVD_STATE_KEY }}
+      GSHEETS_WEBHOOK_URL: ${{ secrets.GSHEETS_WEBHOOK_URL }}
+      STANDBY_ID: ${{ matrix.id }}
+      CRAWL_PROGRESS_HOOK: ./scripts/report_progress.sh
+      CRAWL_BATCH_SIZE: "10"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up emulator
+        uses: ./.github/actions/setup-emulator
+      - name: Stand by and take over leftovers as soon as a machine hands off
+        run: ./scripts/standby.sh
+      - name: Stop emulator cleanly
+        if: always()
+        run: timeout 180 ./scripts/stop_emulator.sh || true
+      - name: Save diagnostics (private)
+        if: always()
+        run: ./scripts/save_diagnostics.sh "diag-${{ github.run_id }}-${{ github.run_attempt }}-standby${{ matrix.id }}"
+
   rescue:
-    needs: [plan, crawl]
+    needs: [plan, crawl, standby]
     if: always() && needs.plan.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 100

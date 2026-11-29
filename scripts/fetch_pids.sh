@@ -23,7 +23,8 @@ shards_leftovers() {  # everything the crawl machines left -> .state/rescue.txt
     "repos/${GITHUB_REPOSITORY:-x}/actions/runs/${GITHUB_RUN_ID:-0}/attempts/${GITHUB_RUN_ATTEMPT:-1}/jobs?per_page=50" 2>/dev/null || echo '{}')"
   : > .state/rescue.txt
   for i in $(seq 1 "$shards"); do
-    latest="$(ls "$dl"/missing-"$key"-"$i"-*.txt 2>/dev/null | sort | tail -1 || true)"
+    latest="$(ls "$dl"/missing-"$key"-h"$i"-*.txt 2>/dev/null | sort | tail -1 || true)"   # taken over by a standby
+    [ -n "$latest" ] || latest="$(ls "$dl"/missing-"$key"-"$i"-*.txt 2>/dev/null | sort | tail -1 || true)"
     concl="$(printf '%s' "$jobs_json" | python3 -c "import json,sys
 try: j=json.load(sys.stdin)
 except Exception: j={}

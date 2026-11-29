@@ -19,10 +19,11 @@ echo "Budget for this machine: ${budget_min} min for ${count} PIDs."
 mkdir -p output
 [ -f output/missing.txt ] || cp "pids/$mode.txt" output/missing.txt
 [ -n "${CRAWL_PROGRESS_HOOK:-}" ] && "$CRAWL_PROGRESS_HOOK" output/missing.txt
+rm -f .state/machine_broken
 no_progress=0
 for attempt in 1 2 3 4; do
   left_min=$(( (deadline - $(date +%s)) / 60 ))
-  if [ "$left_min" -lt 3 ]; then echo "::warning::Time budget used up; the rest goes to the rescue machine."; break; fi
+  if [ "$left_min" -lt 3 ]; then echo "::warning::Time budget used up; the rest goes to the rescue machine."; touch .state/machine_broken; break; fi
   before="$(done_count)"
   CRAWL_TIMEOUT_MIN="$left_min" ./scripts/run_crawl.sh "${args[@]}"; rc=$?
   after="$(done_count)"
@@ -33,7 +34,7 @@ for attempt in 1 2 3 4; do
   esac
   if [ "${after:-0}" -le "${before:-0}" ]; then no_progress=$(( no_progress + 1 )); else no_progress=0; fi
   if [ "$no_progress" -ge 2 ]; then
-    echo "::warning::This machine's emulator keeps failing without progress; handing the rest to the rescue machine."; break
+    echo "::warning::This machine's emulator keeps failing without progress; handing the rest to the rescue machine."; touch .state/machine_broken; break
   fi
   echo "::warning::Attempt $attempt ended with code $rc; restarting the emulator and resuming."
   timeout 120 ./scripts/stop_emulator.sh || true
