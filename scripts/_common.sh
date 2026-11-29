@@ -97,8 +97,10 @@ wait_for_boot() {
 # right after boot or after Meesho starts).
 wait_responsive() {
   local limit="${1:-240}" t0 waited
+  [ "$limit" -le "${WAIT_RESPONSIVE_MAX:-100000}" ] || limit="$WAIT_RESPONSIVE_MAX"
   t0=$(date +%s)
   until [ "$(ADB_TIMEOUT=15 ashell echo ok)" = "ok" ]; do
+    [ -n "$(emulator_pids)" ] || { warn "The emulator process has exited."; return 1; }
     waited=$(( $(date +%s) - t0 ))
     [ "$waited" -lt "$limit" ] || return 1
     [ "$waited" -ge 15 ] && [ $(( waited % 30 )) -lt 3 ] && log "Emulator is busy; waiting (${waited}s)..."

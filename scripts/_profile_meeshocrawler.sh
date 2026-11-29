@@ -38,7 +38,7 @@ mc_push_prefs() {
   # The emulator can drop off adb for a moment (e.g. right after adbd restarts as root);
   # wait for it to come back and retry instead of failing the whole attempt.
   local file="$1" tmp="/data/local/tmp/mc_prefs.xml" try
-  for try in 1 2 3 4 5; do
+  for try in 1 2 3; do
     timeout 60 adb -s "$ANDROID_SERIAL" wait-for-device >/dev/null 2>&1 || true
     if adbs push "$file" "$tmp" >/dev/null 2>&1 \
        && adbs shell chmod 644 "$tmp" >/dev/null 2>&1 \
@@ -46,11 +46,11 @@ mc_push_prefs() {
       adbs shell rm -f "$tmp" >/dev/null 2>&1 || true
       return 0
     fi
-    warn "Could not write the crawler's settings (try $try/5); waiting for the emulator..."
+    warn "Could not write the crawler's settings (try $try/3); waiting for the emulator..."
     sleep $(( try * 3 ))
-    wait_responsive 120 || true
+    wait_responsive 60 || break
   done
-  die "Could not write the crawler's settings after 5 tries (is the APK a debug build?)."
+  die "Could not write the crawler's settings (the emulator is not responding)."
 }
 
 # Called with the crawler's service disabled. Writes PID lists, turns off the app's own

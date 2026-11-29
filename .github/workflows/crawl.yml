@@ -175,6 +175,41 @@ jobs:
       - name: Save diagnostics (private)
         if: always() && steps.pids.outputs.count != '0'
         run: ./scripts/save_diagnostics.sh "diag-${{ github.run_id }}-${{ github.run_attempt }}-rescue"
+
+  rescue2:
+    needs: [plan, rescue]
+    if: always() && needs.plan.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    env:
+      GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+      GH_REPO: shagunbhansali09-a11y/meesho-crawler
+      IN_PROXY_URL: ${{ secrets.IN_PROXY_URL }}
+      AVD_STATE_KEY: ${{ secrets.AVD_STATE_KEY }}
+      GSHEETS_WEBHOOK_URL: ${{ secrets.GSHEETS_WEBHOOK_URL }}
+      CRAWL_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}-rescue2
+      PROGRESS_KEY: missing-${{ github.run_id }}-${{ github.run_attempt }}-rescue2
+      CRAWL_PROGRESS_HOOK: ./scripts/report_progress.sh
+      CRAWL_TIMEOUT_MIN: "75"
+      CRAWL_BATCH_SIZE: "10"
+      PUBLIC_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: What the first rescue left (private)
+        id: pids
+        run: ./scripts/fetch_pids.sh rescue2 "$SHARDS"
+      - name: Set up emulator
+        if: steps.pids.outputs.count != '0'
+        uses: ./.github/actions/setup-emulator
+      - name: Crawl the missing PIDs (uploads every batch)
+        if: steps.pids.outputs.count != '0'
+        run: ./scripts/ci_crawl.sh
+      - name: Stop emulator cleanly
+        if: always() && steps.pids.outputs.count != '0'
+        run: timeout 180 ./scripts/stop_emulator.sh || true
+      - name: Save diagnostics (private)
+        if: always() && steps.pids.outputs.count != '0'
+        run: ./scripts/save_diagnostics.sh "diag-${{ github.run_id }}-${{ github.run_attempt }}-rescue2"
       - name: Final result
         if: always()
         run: ./scripts/final_report.sh

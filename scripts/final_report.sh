@@ -5,7 +5,8 @@ cd "$(dirname "$0")/.." || exit 1
 key="${RUN_KEY:?}"
 dl="$(mktemp -d)"
 gh release download runs -p "missing-$key-*" -D "$dl" > /dev/null 2>&1 || true
-latest="$(ls "$dl"/missing-"$key"-rescue-*.txt 2>/dev/null | sort | tail -1 || true)"
+latest="$(ls "$dl"/missing-"$key"-rescue2-*.txt 2>/dev/null | sort | tail -1 || true)"
+[ -n "$latest" ] || latest="$(ls "$dl"/missing-"$key"-rescue-*.txt 2>/dev/null | sort | tail -1 || true)"
 if [ -n "$latest" ]; then
   left="$(grep -vc '^#' "$latest" || true)"
 elif [ -s pids/"${CRAWL_MODE:-full}".txt ]; then
