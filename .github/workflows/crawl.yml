@@ -157,6 +157,7 @@ jobs:
       CRAWL_PROGRESS_HOOK: ./scripts/report_progress.sh
       CRAWL_TIMEOUT_MIN: "75"
       CRAWL_BATCH_SIZE: "10"
+      PUBLIC_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
       - name: Work out what is still missing (private)

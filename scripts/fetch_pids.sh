@@ -22,16 +22,26 @@ if [ "$who" != "rescue" ]; then
 else
   dl="$(mktemp -d)"
   gh release download runs -p "missing-$key-*" -D "$dl" > /dev/null 2>&1 || true
+  # How each crawl machine ended (from this public repo's run), as a second safety net.
+  jobs_json="$(GH_TOKEN="${PUBLIC_TOKEN:-}" GH_REPO="${GITHUB_REPOSITORY:-}" gh api \
+    "repos/${GITHUB_REPOSITORY:-x}/actions/runs/${GITHUB_RUN_ID:-0}/attempts/${GITHUB_RUN_ATTEMPT:-1}/jobs?per_page=50" 2>/dev/null || echo '{}')"
   : > .state/rescue.txt
   for i in $(seq 1 "$shards"); do
-    if [ -f "$dl/missing-$key-$i.txt" ]; then
-      cat "$dl/missing-$key-$i.txt" >> .state/rescue.txt
+    latest="$(ls "$dl"/missing-"$key"-"$i"-*.txt 2>/dev/null | sort | tail -1 || true)"
+    concl="$(printf '%s' "$jobs_json" | python3 -c "import json,sys
+try: j=json.load(sys.stdin)
+except Exception: j={}
+print(next((x.get('conclusion') or '' for x in j.get('jobs',[]) if x.get('name')=='crawl ($i)'),''))" 2>/dev/null || true)"
+    if [ -n "$latest" ]; then
+      grep -v '^#' "$latest" >> .state/rescue.txt || true
+    elif [ "$concl" = "success" ]; then
+      echo "::warning::Machine $i finished successfully but left no progress file; not re-crawling its share (avoids duplicates)."
     else
-      echo "Machine $i left no progress file; its whole share goes to the rescue machine."
+      echo "Machine $i (${concl:-unknown}) left no progress file; its whole share goes to the rescue machine."
       share "$i" "$mode" >> .state/rescue.txt
     fi
   done
-  awk 'NF && !seen[$0]++' .state/rescue.txt > "pids/$mode.txt"
+  awk 'NF && !/^#/ && !seen[$0]++' .state/rescue.txt > "pids/$mode.txt"
   other=$([ "$mode" = full ] && echo test || echo full); : > "pids/$other.txt"
   rm -rf "$dl"
 fi

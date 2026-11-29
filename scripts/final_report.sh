@@ -5,9 +5,10 @@ cd "$(dirname "$0")/.." || exit 1
 key="${RUN_KEY:?}"
 dl="$(mktemp -d)"
 gh release download runs -p "missing-$key-*" -D "$dl" > /dev/null 2>&1 || true
-if [ -f "$dl/missing-$key-rescue.txt" ]; then
-  left="$(grep -c . "$dl/missing-$key-rescue.txt" || true)"
-elif [ -f pids/"${CRAWL_MODE:-full}".txt ] && [ -s pids/"${CRAWL_MODE:-full}".txt ] && [ ! -f output/missing.txt ]; then
+latest="$(ls "$dl"/missing-"$key"-rescue-*.txt 2>/dev/null | sort | tail -1 || true)"
+if [ -n "$latest" ]; then
+  left="$(grep -vc '^#' "$latest" || true)"
+elif [ -s pids/"${CRAWL_MODE:-full}".txt ]; then
   left="$(grep -c . pids/"${CRAWL_MODE:-full}".txt || true)"   # rescue had work but never reported
 else
   left=0
