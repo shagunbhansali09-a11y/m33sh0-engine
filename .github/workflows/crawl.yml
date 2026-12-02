@@ -56,7 +56,9 @@ env:
   CRAWL_MODE: ${{ inputs.mode || 'full' }}
   SHARDS: ${{ inputs.shards || '8' }}
   LIMIT: ${{ inputs.limit || '0' }}
-  UPLOAD: ${{ inputs.upload == false && 'false' || 'true' }}
+  # Scheduled runs have no inputs, and an empty input counts as equal to false in GitHub
+  # expressions, so only a manual run with the box unticked may turn the upload off.
+  UPLOAD: ${{ github.event_name == 'workflow_dispatch' && inputs.upload == false && 'false' || 'true' }}
   RUN_KEY: ${{ github.run_id }}-${{ github.run_attempt }}
 
 jobs:
@@ -73,6 +75,12 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" != "schedule" ] && [ "${{ inputs.source }}" != "daily" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          # GitHub often delivers backup schedules many hours late. A backup arriving before
+          # 08:00 IST is yesterday's leftover: let the 07:47 IST daily crawl own the day.
+          if [ "${{ github.event_name }}" = "schedule" ] && [ "$(TZ=Asia/Kolkata date +%-H)" -lt 8 ]; then
+            echo "Backup arrived before 08:00 IST (late delivery); leaving the day to the daily crawl."
+            echo "run=false" >> "$GITHUB_OUTPUT"; exit 0
           fi
           start="$(date -u -d "@$(TZ=Asia/Kolkata date -d "$(TZ=Asia/Kolkata date +%F) 00:00" +%s)" +%Y-%m-%dT%H:%M:%SZ)"
           done_today="$(gh api "repos/${{ github.repository }}/actions/workflows/crawl.yml/runs?status=success&created=>=${start}&per_page=30" \
