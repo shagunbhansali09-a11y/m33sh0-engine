@@ -83,8 +83,15 @@ jobs:
             echo "run=false" >> "$GITHUB_OUTPUT"; exit 0
           fi
           start="$(date -u -d "@$(TZ=Asia/Kolkata date -d "$(TZ=Asia/Kolkata date +%F) 00:00" +%s)" +%Y-%m-%dT%H:%M:%SZ)"
-          done_today="$(gh api "repos/${{ github.repository }}/actions/workflows/crawl.yml/runs?status=success&created=>=${start}&per_page=30" \
-            --jq '[.workflow_runs[] | select(.id != ${{ github.run_id }} and .display_title == "Daily crawl")] | length')"
+          # A run only counts as a finished crawl if one of its crawl/rescue jobs really succeeded.
+          # (A run whose crawl jobs were all skipped is "success" but crawled nothing.)
+          done_today=0
+          for id in $(gh api "repos/${{ github.repository }}/actions/workflows/crawl.yml/runs?status=success&created=>=${start}&per_page=30" \
+            --jq '.workflow_runs[] | select(.id != ${{ github.run_id }} and .display_title == "Daily crawl") | .id'); do
+            n="$(gh api "repos/${{ github.repository }}/actions/runs/${id}/jobs?per_page=100" \
+              --jq '[.jobs[] | select((.name | test("^(crawl|rescue|rescue2)")) and .conclusion == "success")] | length')"
+            if [ "${n:-0}" -gt 0 ]; then done_today=$((done_today + 1)); fi
+          done
           if [ "${done_today:-0}" -gt 0 ]; then
             echo "Today's crawl already succeeded; skipping."; echo "run=false" >> "$GITHUB_OUTPUT"
           else
