@@ -2,6 +2,8 @@ name: Debug screen
 
 # Manual only. "screen": starts the emulator from the saved login, records the Meesho app
 # version, opens a product and saves screenshots PRIVATELY (private repo, release "debug").
+# "update": same as screen, but first installs the newer Meesho (kept in the private repo,
+# release "debug", asset meesho-30.4.1.apkm) over the old one. The saved state is NOT updated.
 # "backup": copies the saved login state to a dated backup release in the private repo.
 # Nothing is crawled or uploaded to the Sheet, and the saved login is NOT updated.
 
@@ -11,7 +13,7 @@ on:
       action:
         description: What to do
         type: choice
-        options: [screen, backup]
+        options: [screen, update, backup]
         default: screen
 
 permissions:
@@ -40,7 +42,7 @@ jobs:
           gh release view "$tag" --json assets --jq '.assets[]|[.name,.size]|@tsv'
 
   screen:
-    if: inputs.action == 'screen'
+    if: inputs.action != 'backup'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
@@ -65,6 +67,15 @@ jobs:
         uses: ./.github/actions/setup-emulator
       - name: Start emulator
         run: ./scripts/start_emulator.sh
+      - name: Install the newer Meesho (update only)
+        if: inputs.action == 'update'
+        run: |
+          set -e
+          source ./scripts/_common.sh
+          gh release download debug -p meesho-30.4.1.apkm -D "$APK_DIR" --clobber
+          expand_bundles "$APK_DIR"
+          mapfile -t apks < <(apks_for_package "$APK_DIR" "$MEESHO_PKG")
+          install_apk_set "$MEESHO_PKG" "${apks[@]}"
       - name: Version and screenshots
         run: |
           set -u
