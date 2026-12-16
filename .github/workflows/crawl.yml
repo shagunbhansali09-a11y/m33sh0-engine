@@ -42,6 +42,7 @@ on:
 permissions:
   contents: read
   actions: read
+  id-token: write   # lets Tailscale verify this repo (no stored key)
 
 concurrency:
   group: crawl
@@ -145,8 +146,8 @@ jobs:
         if: steps.pids.outputs.count != '0'
         uses: ./.github/actions/setup-emulator
         with:
-          ts-id: ${{ secrets.TS_OAUTH_CLIENT_ID || secrets.TS_0AUTH_CLIENT_ID }}
-          ts-secret: ${{ secrets.TS_OAUTH_SECRET || secrets.TS_0AUTH_SECRET }}
+          ts-id: ${{ secrets.TS_OIDC_CLIENT_ID }}
+          ts-audience: ${{ secrets.TS_OIDC_AUDIENCE }}
           ts-exit: ${{ secrets.TS_EXIT_NODE }}
       - name: Crawl (uploads every batch)
         if: steps.pids.outputs.count != '0'
@@ -189,8 +190,8 @@ jobs:
       - name: Set up emulator
         uses: ./.github/actions/setup-emulator
         with:
-          ts-id: ${{ secrets.TS_OAUTH_CLIENT_ID || secrets.TS_0AUTH_CLIENT_ID }}
-          ts-secret: ${{ secrets.TS_OAUTH_SECRET || secrets.TS_0AUTH_SECRET }}
+          ts-id: ${{ secrets.TS_OIDC_CLIENT_ID }}
+          ts-audience: ${{ secrets.TS_OIDC_AUDIENCE }}
           ts-exit: ${{ secrets.TS_EXIT_NODE }}
       - name: Stand by and take over leftovers as soon as a machine hands off
         run: ./scripts/standby.sh
@@ -230,8 +231,8 @@ jobs:
         if: steps.pids.outputs.count != '0'
         uses: ./.github/actions/setup-emulator
         with:
-          ts-id: ${{ secrets.TS_OAUTH_CLIENT_ID || secrets.TS_0AUTH_CLIENT_ID }}
-          ts-secret: ${{ secrets.TS_OAUTH_SECRET || secrets.TS_0AUTH_SECRET }}
+          ts-id: ${{ secrets.TS_OIDC_CLIENT_ID }}
+          ts-audience: ${{ secrets.TS_OIDC_AUDIENCE }}
           ts-exit: ${{ secrets.TS_EXIT_NODE }}
       - name: Crawl the missing PIDs (uploads every batch)
         if: steps.pids.outputs.count != '0'
@@ -272,8 +273,8 @@ jobs:
         if: steps.pids.outputs.count != '0'
         uses: ./.github/actions/setup-emulator
         with:
-          ts-id: ${{ secrets.TS_OAUTH_CLIENT_ID || secrets.TS_0AUTH_CLIENT_ID }}
-          ts-secret: ${{ secrets.TS_OAUTH_SECRET || secrets.TS_0AUTH_SECRET }}
+          ts-id: ${{ secrets.TS_OIDC_CLIENT_ID }}
+          ts-audience: ${{ secrets.TS_OIDC_AUDIENCE }}
           ts-exit: ${{ secrets.TS_EXIT_NODE }}
       - name: Crawl the missing PIDs (uploads every batch)
         if: steps.pids.outputs.count != '0'
