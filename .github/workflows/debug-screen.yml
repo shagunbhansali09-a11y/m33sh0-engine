@@ -1,17 +1,46 @@
 name: Debug screen
 
-# Manual only. Starts the emulator from the saved login, opens a product in the Meesho app and
-# saves screenshots PRIVATELY (private repo, release "debug"). Nothing is crawled or uploaded
-# to the Sheet, and the saved login is NOT updated.
+# Manual only. "screen": starts the emulator from the saved login, records the Meesho app
+# version, opens a product and saves screenshots PRIVATELY (private repo, release "debug").
+# "backup": copies the saved login state to a dated backup release in the private repo.
+# Nothing is crawled or uploaded to the Sheet, and the saved login is NOT updated.
 
 on:
   workflow_dispatch:
+    inputs:
+      action:
+        description: What to do
+        type: choice
+        options: [screen, backup]
+        default: screen
 
 permissions:
   contents: read
 
 jobs:
+  backup:
+    if: inputs.action == 'backup'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+      GH_REPO: shagunbhansali09-a11y/meesho-crawler
+    steps:
+      - name: Copy the saved login state to a backup release (private)
+        run: |
+          set -e
+          d="$(mktemp -d)"
+          gh release download avd-state -p 'meesho_avd_state.tar.zst*' -D "$d"
+          ls -l "$d"
+          tag="avd-state-backup-20261216"
+          gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --prerelease \
+            --title "Emulator login state BACKUP 2026-12-16" \
+            --notes "Copy taken before updating the Meesho app. Restore by uploading these parts to avd-state."
+          gh release upload "$tag" "$d"/* --clobber
+          gh release view "$tag" --json assets --jq '.assets[]|[.name,.size]|@tsv'
+
   screen:
+    if: inputs.action == 'screen'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
@@ -36,23 +65,24 @@ jobs:
         uses: ./.github/actions/setup-emulator
       - name: Start emulator
         run: ./scripts/start_emulator.sh
-      - name: Screenshots
+      - name: Version and screenshots
         run: |
           set -u
           source ./scripts/_common.sh
           mkdir -p dbg
+          adbs shell dumpsys package "$MEESHO_PKG" | grep -E "versionName|versionCode|firstInstallTime|lastUpdateTime" | tee dbg/version.txt
+          adbs shell getprop ro.build.version.release | tee -a dbg/version.txt
           pid="$(head -1 pids/full.txt | tr -d '\r')"
-          echo "PID used: ${pid:0:3}..."
           launch_meesho
           sleep 15
           adbs exec-out screencap -p > dbg/1_home.png
-          adbs shell uiautomator dump /sdcard/w.xml >/dev/null 2>&1 && adbs pull /sdcard/w.xml dbg/1_home.xml >/dev/null || true
           adbs shell am start -a android.intent.action.VIEW -d "https://www.meesho.com/s/p/${pid}" -p "$MEESHO_PKG" >/dev/null 2>&1 || true
-          sleep 20
-          adbs exec-out screencap -p > dbg/2_product.png
+          for i in 1 2 3; do
+            sleep 20
+            adbs exec-out screencap -p > "dbg/2_product_$i.png"
+          done
           adbs shell uiautomator dump /sdcard/w.xml >/dev/null 2>&1 && adbs pull /sdcard/w.xml dbg/2_product.xml >/dev/null || true
-          adbs shell getprop persist.sys.timezone > dbg/props.txt || true
-          adbs shell settings get secure location_mode >> dbg/props.txt || true
+          adbs logcat -d -t 400 > dbg/logcat_tail.txt 2>/dev/null || true
           echo "Foreground: $(focused_component)"
       - name: Save privately
         if: always()
