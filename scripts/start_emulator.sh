@@ -16,6 +16,8 @@ else
     EMU_ARGS+=(-no-window)
     if [ -n "${IN_PROXY_URL:-}" ]; then
       log "Routing emulator traffic through IN_PROXY_URL."
+    elif command -v tailscale >/dev/null && tailscale status --json 2>/dev/null | grep -q '"ExitNodeStatus"'; then
+      log "Routing emulator traffic through the home PC (Tailscale exit node)."
     else
       warn "IN_PROXY_URL is not set: Meesho will see the Codespace's datacenter IP."
     fi
