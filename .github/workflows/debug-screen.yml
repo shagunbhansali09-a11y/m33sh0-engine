@@ -1,0 +1,65 @@
+name: Debug screen
+
+# Manual only. Starts the emulator from the saved login, opens a product in the Meesho app and
+# saves screenshots PRIVATELY (private repo, release "debug"). Nothing is crawled or uploaded
+# to the Sheet, and the saved login is NOT updated.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  screen:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+      GH_REPO: shagunbhansali09-a11y/meesho-crawler
+      AVD_STATE_KEY: ${{ secrets.AVD_STATE_KEY }}
+      IN_PROXY_URL: ${{ secrets.IN_PROXY_URL }}
+      ANDROID_HOME: /opt/android-sdk
+      ANDROID_SDK_ROOT: /opt/android-sdk
+      ANDROID_USER_HOME: /home/vscode/.android
+      ANDROID_AVD_HOME: /home/vscode/.android/avd
+      ANDROID_SERIAL: emulator-5554
+      CRAWL_MODE: full
+      SHARDS: "1"
+      LIMIT: "1"
+      RUN_KEY: ${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch one PID (private)
+        run: ./scripts/fetch_pids.sh 1 1
+      - name: Set up emulator (GitHub's own connection, no home PC)
+        uses: ./.github/actions/setup-emulator
+      - name: Start emulator
+        run: ./scripts/start_emulator.sh
+      - name: Screenshots
+        run: |
+          set -u
+          source ./scripts/_common.sh
+          mkdir -p dbg
+          pid="$(head -1 pids/full.txt | tr -d '\r')"
+          echo "PID used: ${pid:0:3}..."
+          launch_meesho
+          sleep 15
+          adbs exec-out screencap -p > dbg/1_home.png
+          adbs shell uiautomator dump /sdcard/w.xml >/dev/null 2>&1 && adbs pull /sdcard/w.xml dbg/1_home.xml >/dev/null || true
+          adbs shell am start -a android.intent.action.VIEW -d "https://www.meesho.com/s/p/${pid}" -p "$MEESHO_PKG" >/dev/null 2>&1 || true
+          sleep 20
+          adbs exec-out screencap -p > dbg/2_product.png
+          adbs shell uiautomator dump /sdcard/w.xml >/dev/null 2>&1 && adbs pull /sdcard/w.xml dbg/2_product.xml >/dev/null || true
+          adbs shell getprop persist.sys.timezone > dbg/props.txt || true
+          adbs shell settings get secure location_mode >> dbg/props.txt || true
+          echo "Foreground: $(focused_component)"
+      - name: Save privately
+        if: always()
+        run: |
+          [ -d dbg ] || exit 0
+          tar -czf "/tmp/screen-${{ github.run_id }}.tar.gz" dbg
+          gh release upload debug "/tmp/screen-${{ github.run_id }}.tar.gz" --clobber
+      - name: Stop emulator
+        if: always()
+        run: timeout 180 ./scripts/stop_emulator.sh || true
