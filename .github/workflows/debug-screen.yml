@@ -87,12 +87,17 @@ jobs:
           launch_meesho
           sleep 15
           adbs exec-out screencap -p > dbg/1_home.png
-          adbs shell am start -a android.intent.action.VIEW -d "https://www.meesho.com/s/p/${pid}" -p "$MEESHO_PKG" >/dev/null 2>&1 || true
-          for i in 1 2 3; do
-            sleep 20
-            adbs exec-out screencap -p > "dbg/2_product_$i.png"
-          done
-          adbs shell uiautomator dump /sdcard/w.xml >/dev/null 2>&1 && adbs pull /sdcard/w.xml dbg/2_product.xml >/dev/null || true
+          shot() { adbs exec-out screencap -p > "dbg/$1.png"; }
+          # Search for the PID in the app, like the crawler does.
+          adbs shell input tap 540 350; sleep 3; shot 2_search_open
+          adbs shell input text "$pid"; sleep 2; shot 3_typed
+          adbs shell input keyevent 66
+          for i in 1 2 3; do sleep 10; shot "4_results_$i"; done
+          adbs shell uiautomator dump /sdcard/w.xml >/dev/null 2>&1 && adbs pull /sdcard/w.xml dbg/4_results.xml >/dev/null || true
+          # Open the first result.
+          adbs shell input tap 270 1000
+          for i in 1 2 3; do sleep 15; shot "5_product_$i"; done
+          adbs shell uiautomator dump /sdcard/w.xml >/dev/null 2>&1 && adbs pull /sdcard/w.xml dbg/5_product.xml >/dev/null || true
           adbs logcat -d -t 400 > dbg/logcat_tail.txt 2>/dev/null || true
           echo "Foreground: $(focused_component)"
       - name: Save privately
