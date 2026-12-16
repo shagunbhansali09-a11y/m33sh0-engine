@@ -2,9 +2,9 @@ name: Set up emulator
 description: KVM, Android SDK (cached), Python deps and the saved Meesho login (from the private repo)
 inputs:
   ts-id:
-    description: Tailscale OAuth client ID (optional)
-  ts-secret:
-    description: Tailscale OAuth client secret (optional)
+    description: Tailscale federated identity client ID (optional)
+  ts-audience:
+    description: Tailscale federated identity audience (optional)
   ts-exit:
     description: Address of the home PC used as exit node (optional)
 runs:
@@ -44,12 +44,12 @@ runs:
     # Last, so the large downloads above stay off the home connection. Never fails the job:
     # without the PC the crawl runs on GitHub's own connection.
     - name: Connect through the home PC
-      if: inputs.ts-secret != '' && inputs.ts-exit != ''
+      if: inputs.ts-id != '' && inputs.ts-exit != ''
       continue-on-error: true
       uses: tailscale/github-action@v4
       with:
         oauth-client-id: ${{ inputs.ts-id }}
-        oauth-secret: ${{ inputs.ts-secret }}
+        audience: ${{ inputs.ts-audience }}
         tags: tag:ci
         args: --exit-node=${{ inputs.ts-exit }}
     - name: Check the connection
