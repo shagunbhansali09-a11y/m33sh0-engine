@@ -144,9 +144,16 @@ jobs:
       - name: Set up emulator
         if: steps.pids.outputs.count != '0'
         uses: ./.github/actions/setup-emulator
+        with:
+          ts-id: ${{ secrets.TS_OAUTH_CLIENT_ID || secrets.TS_0AUTH_CLIENT_ID }}
+          ts-secret: ${{ secrets.TS_OAUTH_SECRET || secrets.TS_0AUTH_SECRET }}
+          ts-exit: ${{ secrets.TS_EXIT_NODE }}
       - name: Crawl (uploads every batch)
         if: steps.pids.outputs.count != '0'
         run: ./scripts/ci_crawl.sh
+      - name: Leave the home PC's connection
+        if: always()
+        run: ./scripts/exit_node.sh leave || true
       - name: Stop emulator cleanly
         if: always() && steps.pids.outputs.count != '0'
         run: timeout 180 ./scripts/stop_emulator.sh || true
@@ -181,8 +188,15 @@ jobs:
       - uses: actions/checkout@v4
       - name: Set up emulator
         uses: ./.github/actions/setup-emulator
+        with:
+          ts-id: ${{ secrets.TS_OAUTH_CLIENT_ID || secrets.TS_0AUTH_CLIENT_ID }}
+          ts-secret: ${{ secrets.TS_OAUTH_SECRET || secrets.TS_0AUTH_SECRET }}
+          ts-exit: ${{ secrets.TS_EXIT_NODE }}
       - name: Stand by and take over leftovers as soon as a machine hands off
         run: ./scripts/standby.sh
+      - name: Leave the home PC's connection
+        if: always()
+        run: ./scripts/exit_node.sh leave || true
       - name: Stop emulator cleanly
         if: always()
         run: timeout 180 ./scripts/stop_emulator.sh || true
@@ -215,9 +229,16 @@ jobs:
       - name: Set up emulator
         if: steps.pids.outputs.count != '0'
         uses: ./.github/actions/setup-emulator
+        with:
+          ts-id: ${{ secrets.TS_OAUTH_CLIENT_ID || secrets.TS_0AUTH_CLIENT_ID }}
+          ts-secret: ${{ secrets.TS_OAUTH_SECRET || secrets.TS_0AUTH_SECRET }}
+          ts-exit: ${{ secrets.TS_EXIT_NODE }}
       - name: Crawl the missing PIDs (uploads every batch)
         if: steps.pids.outputs.count != '0'
         run: ./scripts/ci_crawl.sh
+      - name: Leave the home PC's connection
+        if: always()
+        run: ./scripts/exit_node.sh leave || true
       - name: Stop emulator cleanly
         if: always() && steps.pids.outputs.count != '0'
         run: timeout 180 ./scripts/stop_emulator.sh || true
@@ -250,9 +271,16 @@ jobs:
       - name: Set up emulator
         if: steps.pids.outputs.count != '0'
         uses: ./.github/actions/setup-emulator
+        with:
+          ts-id: ${{ secrets.TS_OAUTH_CLIENT_ID || secrets.TS_0AUTH_CLIENT_ID }}
+          ts-secret: ${{ secrets.TS_OAUTH_SECRET || secrets.TS_0AUTH_SECRET }}
+          ts-exit: ${{ secrets.TS_EXIT_NODE }}
       - name: Crawl the missing PIDs (uploads every batch)
         if: steps.pids.outputs.count != '0'
         run: ./scripts/ci_crawl.sh
+      - name: Leave the home PC's connection
+        if: always()
+        run: ./scripts/exit_node.sh leave || true
       - name: Stop emulator cleanly
         if: always() && steps.pids.outputs.count != '0'
         run: timeout 180 ./scripts/stop_emulator.sh || true
