@@ -79,7 +79,6 @@ jobs:
       LIMIT: ${{ needs.plan.outputs.limit }}
       UPLOAD: "false"
       EMU_GPU: ${{ inputs.gpu }}
-      CRAWLER_APK_REF: claude/upbeat-wozniak-rtz5gp
       CRAWL_BATCH_SIZE: ${{ needs.plan.outputs.batch }}
       CRAWL_TIMEOUT_MIN: "20"
       CRAWL_RUN_ID: sample-${{ github.run_id }}-${{ matrix.shard }}
