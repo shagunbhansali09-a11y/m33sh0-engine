@@ -106,6 +106,7 @@ jobs:
           echo "oom-kills: $(sudo dmesg 2>/dev/null | grep -ciE 'out of memory|killed process')"
           sudo dmesg 2>/dev/null | grep -iE 'out of memory|killed process|qemu|kvm' | tail -5 | cut -c1-200 || true
           ls /tmp/android-runner/*.db 2>/dev/null | head -3; ls /tmp/android-runner 2>/dev/null | wc -l
+          echo '--- emulator exits:'; cat logs/emulator_exit.log 2>/dev/null || echo none
           mkdir -p logs; sudo dmesg 2>/dev/null | tail -200 > logs/dmesg.txt || true
       - name: Leave the home PC's connection
         if: always()

@@ -23,7 +23,19 @@ else
     fi
     log "Starting $AVD_NAME headless on port $EMU_PORT..."
     adb start-server >/dev/null 2>&1 || true
-    nohup emulator "${EMU_ARGS[@]}" > "$LOG_DIR/emulator.log" 2>&1 &
+    # Run the emulator in a subshell that records how it ended (exit code, or the signal that
+    # killed it) in emulator_exit.log. emulator.log is appended to, so a restart keeps the
+    # output of the earlier run instead of overwriting it.
+    echo "=== $(date -u +%FT%TZ) emulator start ===" >> "$LOG_DIR/emulator.log"
+    (
+      trap '' HUP
+      started=$SECONDS
+      set +e
+      emulator "${EMU_ARGS[@]}" >> "$LOG_DIR/emulator.log" 2>&1
+      rc=$?
+      sig=""; [ "$rc" -gt 128 ] && sig=" (signal $((rc - 128)) $(kill -l $((rc - 128)) 2>/dev/null || true))"
+      echo "$(date -u +%FT%TZ) emulator exited code=$rc$sig after $((SECONDS - started))s" >> "$LOG_DIR/emulator_exit.log"
+    ) > /dev/null 2>&1 &
   fi
   wait_for_boot
 fi
