@@ -240,7 +240,12 @@ install_apk_set() {
   [ "${#apks[@]}" -gt 0 ] || die "No APK files to install for $pkg."
   if [ "${#apks[@]}" -eq 1 ]; then
     log "Installing $pkg (single APK)..."
-    ADB_TIMEOUT=900 adbs install -r -g "${apks[0]}" || die "adb install failed for $pkg."
+    if ! ADB_TIMEOUT=900 adbs install -r -g "${apks[0]}"; then
+      # A different signing key than the installed copy: remove it and install fresh.
+      warn "Install over the existing $pkg failed; uninstalling it and installing again."
+      adbs uninstall "$pkg" >/dev/null 2>&1 || true
+      ADB_TIMEOUT=900 adbs install -r -g "${apks[0]}" || die "adb install failed for $pkg."
+    fi
   else
     log "Installing $pkg (${#apks[@]} split APKs)..."
     ADB_TIMEOUT=900 adbs install-multiple -r -g "${apks[@]}" || die "adb install-multiple failed for $pkg."

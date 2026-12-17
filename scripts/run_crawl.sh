@@ -126,6 +126,8 @@ set_accessibility() {
 
 setup_crawler() {
   local apks=() sha stamp
+  # Newest crawler APK from the private repo (CRAWLER_APK_REF picks a branch for tests).
+  [ -z "${GH_TOKEN:-}" ] || ./scripts/fetch_crawler_apk.sh || warn "Could not fetch a crawler APK; using what is installed."
   mapfile -t apks < <(crawler_apks)
   if [ "${#apks[@]}" -eq 0 ] && [ -n "${CRAWLER_APK_URL:-}" ]; then
     fetch_apks "$CRAWLER_APK_URL" "$CRAWLER_APK_DIR" "crawler"
