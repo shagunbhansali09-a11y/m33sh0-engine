@@ -99,6 +99,14 @@ jobs:
           left=$(grep -c . output/missing.txt 2>/dev/null || true)
           msg="RESULT variant=${{ inputs.variant }} machine=${{ matrix.shard }} route=$route batch=$CRAWL_BATCH_SIZE stalls=$stalls dead=$dead left=${left:-0} secs=$(( $(date +%s) - start ))"
           echo "$msg"; echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+      - name: Why did the emulator exit? (counts only, no PIDs)
+        if: always()
+        run: |
+          echo "mem: $(free -m | awk '/Mem:/{print "total="$2" used="$3" avail="$7}') swap: $(free -m | awk '/Swap:/{print $2}')"
+          echo "oom-kills: $(sudo dmesg 2>/dev/null | grep -ciE 'out of memory|killed process')"
+          sudo dmesg 2>/dev/null | grep -iE 'out of memory|killed process|qemu|kvm' | tail -5 | cut -c1-200 || true
+          ls /tmp/android-runner/*.db 2>/dev/null | head -3; ls /tmp/android-runner 2>/dev/null | wc -l
+          mkdir -p logs; sudo dmesg 2>/dev/null | tail -200 > logs/dmesg.txt || true
       - name: Leave the home PC's connection
         if: always()
         run: ./scripts/exit_node.sh leave || true
