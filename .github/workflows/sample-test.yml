@@ -1,0 +1,115 @@
+name: Sample test
+
+# Manual only. Crawls a SMALL SAMPLE of PIDs to compare how the connection and the load affect
+# the blank search-results stalls. Nothing is uploaded to the Sheet, no progress files are
+# written, and the saved login is NOT updated. Diagnostics go PRIVATELY to the private repo
+# (release "debug"); screenshots there are shrunk to save space and tokens.
+#
+#   off  = GitHub's own connection (no home PC), 3 machines, batches of 15
+#   on   = through the home PC (Tailscale exit node), 3 machines, batches of 15 (control)
+#   low  = through the home PC, ONE machine, batches of 5 (less load on the home connection)
+#
+# Run the variants one after another (not at the same time) so they don't share the home line.
+# The same first PIDs are used in every variant, so the results can be compared.
+# Logs here are public: only counts are printed, never PIDs.
+
+on:
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: Which setup to test
+        type: choice
+        options: [off, on, low]
+        default: off
+      per_machine:
+        description: PIDs per machine (sample size)
+        default: "30"
+
+permissions:
+  contents: read
+  actions: read
+  id-token: write   # lets Tailscale verify this repo (no stored key)
+
+concurrency:
+  group: sample-test
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      shards: ${{ steps.p.outputs.shards }}
+      list: ${{ steps.p.outputs.list }}
+      batch: ${{ steps.p.outputs.batch }}
+      limit: ${{ steps.p.outputs.limit }}
+    steps:
+      - id: p
+        run: |
+          per="${{ inputs.per_machine }}"
+          [[ "$per" =~ ^[0-9]+$ ]] && [ "$per" -ge 5 ] && [ "$per" -le 60 ] || { echo "::error::per_machine must be 5-60"; exit 1; }
+          if [ "${{ inputs.variant }}" = low ]; then shards=1; batch=5; else shards=3; batch=15; fi
+          echo "shards=$shards" >> "$GITHUB_OUTPUT"
+          echo "batch=$batch" >> "$GITHUB_OUTPUT"
+          echo "limit=$(( per * shards ))" >> "$GITHUB_OUTPUT"
+          echo "list=[$(seq -s, 1 "$shards")]" >> "$GITHUB_OUTPUT"
+
+  sample:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJson(needs.plan.outputs.list) }}
+    env:
+      GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+      GH_REPO: shagunbhansali09-a11y/meesho-crawler
+      IN_PROXY_URL: ${{ secrets.IN_PROXY_URL }}
+      AVD_STATE_KEY: ${{ secrets.AVD_STATE_KEY }}
+      ANDROID_HOME: /opt/android-sdk
+      ANDROID_SDK_ROOT: /opt/android-sdk
+      ANDROID_USER_HOME: /home/vscode/.android
+      ANDROID_AVD_HOME: /home/vscode/.android/avd
+      ANDROID_SERIAL: emulator-5554
+      CRAWL_MODE: full
+      SHARDS: ${{ needs.plan.outputs.shards }}
+      LIMIT: ${{ needs.plan.outputs.limit }}
+      UPLOAD: "false"
+      CRAWL_BATCH_SIZE: ${{ needs.plan.outputs.batch }}
+      CRAWL_TIMEOUT_MIN: "20"
+      CRAWL_RUN_ID: sample-${{ github.run_id }}-${{ matrix.shard }}
+      RUN_KEY: ${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch this machine's sample PIDs (private)
+        run: ./scripts/fetch_pids.sh "${{ matrix.shard }}" "$SHARDS"
+      - name: Set up emulator (home PC only for "on" and "low")
+        uses: ./.github/actions/setup-emulator
+        with:
+          ts-id: ${{ inputs.variant != 'off' && secrets.TS_OIDC_CLIENT_ID || '' }}
+          ts-audience: ${{ inputs.variant != 'off' && secrets.TS_OIDC_AUDIENCE || '' }}
+          ts-exit: ${{ inputs.variant != 'off' && secrets.TS_EXIT_NODE || '' }}
+      - name: Crawl the sample (no upload)
+        run: |
+          start=$(date +%s)
+          if command -v tailscale >/dev/null && tailscale status --json 2>/dev/null | grep -q '"ExitNodeStatus"'; then route=home-pc; else route=github; fi
+          ./scripts/ci_crawl.sh
+          stalls=$(ls -d logs/diag/*_stall 2>/dev/null | wc -l)
+          dead=$(ls -d logs/diag/*_dead 2>/dev/null | wc -l)
+          left=$(grep -c . output/missing.txt 2>/dev/null || true)
+          msg="RESULT variant=${{ inputs.variant }} machine=${{ matrix.shard }} route=$route batch=$CRAWL_BATCH_SIZE stalls=$stalls dead=$dead left=${left:-0} secs=$(( $(date +%s) - start ))"
+          echo "$msg"; echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+      - name: Leave the home PC's connection
+        if: always()
+        run: ./scripts/exit_node.sh leave || true
+      - name: Stop emulator cleanly
+        if: always()
+        run: timeout 180 ./scripts/stop_emulator.sh || true
+      - name: Shrink screenshots (small, grayscale)
+        if: always()
+        run: |
+          command -v mogrify >/dev/null || exit 0
+          find logs -name 'screen.png' -size +1k -exec mogrify -resize 20% -colorspace Gray -strip {} + 2>/dev/null || true
+      - name: Save diagnostics (private)
+        if: always()
+        run: ./scripts/save_diagnostics.sh "diag-sample-${{ inputs.variant }}-${{ github.run_id }}-${{ matrix.shard }}"
