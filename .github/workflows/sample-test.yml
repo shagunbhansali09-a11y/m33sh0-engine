@@ -97,6 +97,9 @@ jobs:
         run: |
           start=$(date +%s)
           if command -v tailscale >/dev/null && tailscale status --json 2>/dev/null | grep -q '"ExitNodeStatus"'; then route=home-pc; else route=github; fi
+          # Look at the screen while the crawl runs (screenshots only, shrunk later).
+          ( sleep 45; for i in 1 2 3 4 5 6 7 8; do mkdir -p logs/shots/$i
+            adb -s "$ANDROID_SERIAL" exec-out screencap -p > logs/shots/$i/screen.png 2>/dev/null; sleep 9; done ) &
           ./scripts/ci_crawl.sh
           stalls=$(ls -d logs/diag/*_stall 2>/dev/null | wc -l)
           dead=$(ls -d logs/diag/*_dead 2>/dev/null | wc -l)
