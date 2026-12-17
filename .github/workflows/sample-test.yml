@@ -5,9 +5,9 @@ name: Sample test
 # written, and the saved login is NOT updated. Diagnostics go PRIVATELY to the private repo
 # (release "debug"); screenshots there are shrunk to save space and tokens.
 #
-#   off  = GitHub's own connection (no home PC), 3 machines, batches of 15
-#   on   = through the home PC (Tailscale exit node), 3 machines, batches of 15 (control)
-#   low  = through the home PC, ONE machine, batches of 5 (less load on the home connection)
+#   github = GitHub's own connection (no home PC), 3 machines, batches of 15
+#   home   = through the home PC (Tailscale exit node), 3 machines, batches of 15 (control)
+#   low    = through the home PC, ONE machine, batches of 5 (less load on the home connection)
 #
 # Run the variants one after another (not at the same time) so they don't share the home line.
 # The same first PIDs are used in every variant, so the results can be compared.
@@ -19,8 +19,8 @@ on:
       variant:
         description: Which setup to test
         type: choice
-        options: [off, on, low]
-        default: off
+        options: [github, home, low]
+        default: github
       per_machine:
         description: PIDs per machine (sample size)
         default: "30"
@@ -83,12 +83,12 @@ jobs:
       - uses: actions/checkout@v4
       - name: Fetch this machine's sample PIDs (private)
         run: ./scripts/fetch_pids.sh "${{ matrix.shard }}" "$SHARDS"
-      - name: Set up emulator (home PC only for "on" and "low")
+      - name: Set up emulator (home PC only for "home" and "low")
         uses: ./.github/actions/setup-emulator
         with:
-          ts-id: ${{ inputs.variant != 'off' && secrets.TS_OIDC_CLIENT_ID || '' }}
-          ts-audience: ${{ inputs.variant != 'off' && secrets.TS_OIDC_AUDIENCE || '' }}
-          ts-exit: ${{ inputs.variant != 'off' && secrets.TS_EXIT_NODE || '' }}
+          ts-id: ${{ inputs.variant != 'github' && secrets.TS_OIDC_CLIENT_ID || '' }}
+          ts-audience: ${{ inputs.variant != 'github' && secrets.TS_OIDC_AUDIENCE || '' }}
+          ts-exit: ${{ inputs.variant != 'github' && secrets.TS_EXIT_NODE || '' }}
       - name: Crawl the sample (no upload)
         run: |
           start=$(date +%s)
