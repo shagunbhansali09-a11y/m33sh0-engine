@@ -24,6 +24,9 @@ on:
       per_machine:
         description: PIDs per machine (sample size)
         default: "30"
+      gpu:
+        description: Emulator GPU mode (blank = default with segfault fallback)
+        default: ""
 
 permissions:
   contents: read
@@ -75,6 +78,7 @@ jobs:
       SHARDS: ${{ needs.plan.outputs.shards }}
       LIMIT: ${{ needs.plan.outputs.limit }}
       UPLOAD: "false"
+      EMU_GPU: ${{ inputs.gpu }}
       CRAWL_BATCH_SIZE: ${{ needs.plan.outputs.batch }}
       CRAWL_TIMEOUT_MIN: "20"
       CRAWL_RUN_ID: sample-${{ github.run_id }}-${{ matrix.shard }}

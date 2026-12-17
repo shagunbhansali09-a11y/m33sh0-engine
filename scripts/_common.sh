@@ -71,8 +71,16 @@ emulator_pids() {
 
 # Common emulator flags. Never -wipe-data: the AVD userdata disk holds the Meesho login.
 emulator_args() {
+  # Host-side SwiftShader segfaults (exit 139) intermittently on some runners. EMU_GPU forces a
+  # mode; otherwise, once a segfault is recorded in emulator_exit.log, fall back to guest
+  # (in-guest software) rendering, which never touches the host GL stack.
+  local gpu="${EMU_GPU:-swiftshader_indirect}"
+  if [ -z "${EMU_GPU:-}" ] && grep -q 'code=139' "$LOG_DIR/emulator_exit.log" 2>/dev/null; then
+    gpu=guest
+    warn "Earlier emulator segfault recorded; using -gpu guest."
+  fi
   EMU_ARGS=(-avd "$AVD_NAME" -port "$EMU_PORT"
-            -gpu swiftshader_indirect -noaudio -no-boot-anim
+            -gpu "$gpu" -noaudio -no-boot-anim
             -camera-back none -no-snapshot-save
             -timezone "${EMU_TIMEZONE:-Asia/Kolkata}")
   if [ -n "${IN_PROXY_URL:-}" ]; then
